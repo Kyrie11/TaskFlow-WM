@@ -1,0 +1,123 @@
+"""Factual ego-action replay. Metrics are research proxies, not official WOSAC."""
+import argparse,csv,json,time
+from pathlib import Path
+import numpy as np
+import torch
+from .common import setup,loader,move,load_model,manifest_hash,dump
+from .model import rollout
+from .physics import wrap,AMIN,AMAX,KMAX,JMAX,KRATE
+
+def avg(x,m,dims):
+    return (x*m).sum(dims)/m.sum(dims).clamp_min(1)
+
+def sat_collision(x,valid,size):
+    # OBB overlap; exact rectangle axes, ignoring height.
+    p=x[...,:2]; yaw=x[...,2];h=torch.stack((yaw.cos(),yaw.sin()),-1)
+    n=torch.stack((-h[...,1],h[...,0]),-1)
+    d=p[:,:,:,None]-p[:,:,None,:]; h1=h[:,:,:,None];h2=h[:,:,None,:];n1=n[:,:,:,None];n2=n[:,:,None,:]
+    l1=size[:,None,:,None,0]/2;l2=size[:,None,None,:,0]/2
+    w1=size[:,None,:,None,1]/2;w2=size[:,None,None,:,1]/2
+    dot=lambda a,b:(a*b).sum(-1).abs()
+    hit=torch.ones_like(d[...,0],dtype=torch.bool)
+    for ax in (h1,n1,h2,n2):
+        hit &= dot(d,ax)<(l1*dot(h1,ax)+w1*dot(n1,ax)+l2*dot(h2,ax)+w2*dot(n2,ax))
+    mask=valid[:,:,None,:]&valid[:,:,:,None]
+    eye=torch.eye(p.shape[2],dtype=torch.bool,device=p.device)
+    return (hit&mask&~eye).any((-1,-2))
+
+def summarize(rows,out,meta):
+    keys=[k for k in rows[0] if k not in ('sid','layout','near_ego')]
+    groups={'all':rows}
+    for key in ('corridor','junction'):groups[key]=[r for r in rows if r['layout']==key]
+    groups['near_ego']=[r for r in rows if r['near_ego']]
+    result={}
+    rng=np.random.default_rng(17)
+    for name,group in groups.items():
+        if not group:continue
+        d={'scenes':len(group)}
+        for k in keys:
+            clusters={}
+            for r in group:
+                if r[k] is not None:clusters.setdefault(r['sid'].split(':')[0],[]).append(r[k])
+            vals=np.asarray([np.mean(v) for v in clusters.values()],float)
+            if len(vals):
+                # Chunked bootstrap to keep memory bounded.
+                boot=np.array([rng.choice(vals,len(vals),replace=True).mean() for _ in range(200)])
+                d[k]={'mean':float(vals.mean()),'ci95':[float(x) for x in np.percentile(boot,[2.5,97.5])],'n':len(vals)}
+        result[name]=d
+    dump(Path(out)/'metrics.json',dict(meta,groups=result))
+    with (Path(out)/'scenes.csv').open('w',newline='') as f:
+        writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--data',required=True);p.add_argument('--ckpt',required=True)
+    p.add_argument('--out',required=True);p.add_argument('--split',default='test_id')
+    p.add_argument('--device',default='auto');p.add_argument('--batch-size',type=int,default=8);p.add_argument('--workers',type=int,default=2)
+    p.add_argument('--horizon',type=int,default=20);p.add_argument('--samples',type=int,default=4);p.add_argument('--seed',type=int,default=17)
+    p.add_argument('--max-scenes',type=int,default=0);p.add_argument('--logged-ego',action='store_true')
+    a=p.parse_args();assert 1<=a.horizon<=80 and a.samples>=2
+    device=setup(a.seed,a.device);m,c=load_model(a.ckpt,device)
+    digest=manifest_hash(a.data)
+    if digest!=c['manifest_sha256']:raise ValueError('Checkpoint and factual evaluation dataset manifests differ')
+    out=Path(a.out);out.mkdir(parents=True,exist_ok=True);rows=[];lat=[];h=a.horizon
+    rng=torch.Generator(device=device).manual_seed(a.seed)
+    with torch.no_grad():
+        for b in loader(a.data,a.split,a.batch_size,a.workers):
+            b=move(b,device);B,T,N,D=b['x'].shape
+            y=b['x'][:,11:11+h]; active=b['valid'][:,10];obs=b['valid'][:,11:11+h]&active[:,None]
+            mask=obs.clone();mask[:,:,0]=False
+            if device.type=='cuda':torch.cuda.synchronize()
+            t=time.perf_counter()
+            mean=rollout(m,b,10,h,replay_ego=a.logged_ego)['x']
+            if device.type=='cuda':torch.cuda.synchronize()
+            lat.append(1000*(time.perf_counter()-t)/B)
+            samples=torch.stack([rollout(m,b,10,h,noise=torch.randn((B,h,N,2),device=device,generator=rng),replay_ego=a.logged_ego)['x'] for _ in range(a.samples)])
+            err=(mean[...,:2]-y[...,:2]).norm(dim=-1)
+            ade=avg(err,mask,(1,2));fde=avg(err[:,-1],mask[:,-1],1)
+            es1=(samples[...,:2]-y[None,...,:2]).norm(dim=-1).mean(0)
+            es2=torch.zeros_like(es1)
+            for i in range(a.samples):
+                for j in range(i+1,a.samples):es2+=(samples[i,...,:2]-samples[j,...,:2]).norm(dim=-1)
+            energy=avg(es1-es2/(a.samples*(a.samples-1)),mask,(1,2))
+            joint=torch.stack([avg((s[...,:2]-y[...,:2]).norm(dim=-1),mask,(1,2)) for s in samples]).min(0).values
+            collision=sat_collision(mean,active[:,None].expand(-1,h,-1),b['size']).float().mean(1)
+            goldcol=sat_collision(y,obs,b['size']).float().mean(1)
+            # nearest lane centerline proxy; map coverage is not drivable-area containment.
+            p=mean[...,:2];lan=b['lanes'];q=lan[...,:2];d=lan[...,2:]-q
+            r=p[:,:,:,None]-q[:,None,None]; alpha=((r*d[:,None,None]).sum(-1)/d.square().sum(-1).clamp_min(.01)[:,None,None]).clamp(0,1)
+            dist=(r-alpha[...,None]*d[:,None,None]).norm(dim=-1).masked_fill(~b['lane_mask'][:,None,None],1e4).min(-1).values
+            off=avg((dist>4).float(),mask,(1,2));egoerr=(mean[:,:,0,:2]-y[:,:,0,:2]).norm(dim=-1).mean(1)
+            vdiff=(mean[...,3]-y[...,3]).abs()
+            heading=wrap(mean[...,2]-y[...,2]).abs()
+            prev=torch.cat((b['x'][:,10:11],mean[:,:-1]),1)
+            jerk=(mean[...,4]-prev[...,4]).abs()/.1
+            krate=(mean[...,5]-prev[...,5]).abs()/.1
+            lateral_acc=(mean[...,3].square()*mean[...,5]).abs()
+            violation=(mean[...,3]<-1e-5)|(mean[...,4]<AMIN-1e-4)|(mean[...,4]>AMAX+1e-4)|(mean[...,5].abs()>KMAX+1e-4)|(jerk>JMAX+1e-3)|(krate>KRATE+1e-3)
+            near=((b['x'][:,10,:,:2]-b['x'][:,10,0:1,:2]).norm(dim=-1)<25)
+            predmask=active[:,None].expand(-1,h,-1).clone();predmask[:,:,0]=False
+            for i in range(B):
+                if not mask[i].any():continue
+                row=dict(sid=b['sid'][i],layout=b['layout'][i],near_ego=bool(((b['x'][i,10,:,:2]-b['x'][i,10,0,:2]).norm(dim=-1)[1:]<25).logical_and(active[i,1:]).any()),
+                    ade_m=float(ade[i]),fde_m=float(fde[i]) if mask[i,-1].any() else None,
+                    min_joint_ade_m=float(joint[i]),energy_m=float(energy[i]),collision_tick_fraction=float(collision[i]),
+                    logged_collision_tick_fraction=float(goldcol[i]),lane_dist_gt4_fraction=float(off[i]) if b['lane_mask'][i].any() else None,
+                    ego_replay_ade_m=float(egoerr[i]),valid_agent_ticks=int(mask[i].sum()),
+                    heading_mae_rad=float(heading[i][mask[i]].mean()),jerk_abs_mean=float(jerk[i][predmask[i]].mean()),
+                    lateral_acc_abs_mean=float(lateral_acc[i][predmask[i]].mean()),
+                    envelope_violation_fraction=float(violation[i][predmask[i]].float().mean()))
+                for t_idx in (5,10,20,40,80):
+                    if t_idx<=h:
+                        mm=mask[i,t_idx-1]
+                        row[f'velocity_mae_{t_idx/10:g}s']=float(vdiff[i,t_idx-1][mm].mean()) if mm.any() else None
+                        row[f'position_mae_{t_idx/10:g}s']=float(err[i,t_idx-1][mm].mean()) if mm.any() else None
+                        nm=mm&near[i]
+                        row[f'near_velocity_mae_{t_idx/10:g}s']=float(vdiff[i,t_idx-1][nm].mean()) if nm.any() else None
+                rows.append(row)
+                if a.max_scenes and len(rows)>=a.max_scenes:break
+            if a.max_scenes and len(rows)>=a.max_scenes:break
+    if not rows:raise RuntimeError('No evaluable scenes')
+    summarize(rows,out,dict(mode=m.mode,split=a.split,config=vars(a),manifest_sha256=digest,
+        latency_ms_per_scene_batch_normalized={'p50':float(np.percentile(lat,50)),'p95':float(np.percentile(lat,95))}))
+    print(out/'metrics.json')
+if __name__=='__main__':main()

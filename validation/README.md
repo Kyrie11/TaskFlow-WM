@@ -1,0 +1,6 @@
+# Local verification (not scientific results)
+
+- Final code: CPU unittest 10/10 pass, including synthetic proto/TFRecord CRC test, state/action bounds, no future leakage, no immediate response, frozen control consistency, resource rigid-transform and permutation checks, null masks and gradients across seven modes.
+- Final code: full smoke (24/8/8 toy scenes, two epochs, seven modes) completed; all modes have zero measured envelope violation and zero early non-ego state difference under alternative Ego controls. See smoke_summary.json. No claim of superiority from these tiny samples; hybrid toy ADE is not demonstrably better than relative.
+- Mock official-format Scenario files: 30 training / 12 validation records created locally using official proto, 10 junction training records excluded; resulting 18 train, 2 internal val, 8 test_id, 4 test_ood. Integrated script trained relative/hybrid and completed both splits and toy/observational eval; this test ran just before final exposure feature refinements, which were then exercised by the full final smoke. These are fabricated geometric records for validation, not Waymo data.
+- No GPU or user's remote data was accessible in this environment. All WOMD/CUDA actual throughput/accuracy remain unverified. No real dataset results are included. 

@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+data/
+runs/
+*.pt
+*.npy
+*.tfrecord*
+*.log
+torchinductor*/

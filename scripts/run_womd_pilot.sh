@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DATA="${DATA:-data/womd_pilot}"
+BASE="${BASE:-runs/womd_pilot}"
+DEVICE="${DEVICE:-cuda}"
+SEEDS="${SEEDS:-17}"
+MODES="${MODES:-global relative map_raw resource raw exposure hybrid}"
+EPOCHS="${EPOCHS:-12}"
+BATCH="${BATCH:-16}"
+WORKERS="${WORKERS:-4}"
+HORIZON="${HORIZON:-10}"
+EVAL_HORIZON="${EVAL_HORIZON:-20}"
+SAMPLES="${SAMPLES:-4}"
+MAX_SCENES="${MAX_SCENES:-0}"
+mkdir -p "$BASE"
+python - <<'PY' > "$BASE/environment.txt"
+import platform,sys,torch,numpy
+print(platform.platform(),sys.version)
+print("torch",torch.__version__,"numpy",numpy.__version__,"cuda",torch.version.cuda)
+print("cuda available",torch.cuda.is_available())
+if torch.cuda.is_available():print("GPU",torch.cuda.get_device_name())
+PY
+git rev-parse HEAD >> "$BASE/environment.txt" 2>/dev/null || true
+cp "$DATA/manifest.json" "$BASE/data_manifest.json"
+python -m taskflow.audit --data "$DATA" --out "$BASE/data_audit.json" --device "$DEVICE" --batch-size "$BATCH" --workers "$WORKERS"
+if [[ ! -f "$BASE/toy/manifest.json" ]]; then
+  python -m taskflow.synthetic --out "$BASE/toy" --train 16 --val 8 --test 64
+fi
+SPLITS=$(python - "$DATA" <<'PY'
+import json,sys
+from pathlib import Path
+d=json.loads((Path(sys.argv[1])/'manifest.json').read_text())['splits']
+print(' '.join(s for s in ['test_id','test_ood'] if d.get(s)))
+PY
+)
+if [[ -z "$SPLITS" ]]; then echo "No test splits, prepare more raw records"; exit 1; fi
+for SEED in $SEEDS; do
+  for MODE in $MODES; do
+    DST="$BASE/seed_$SEED/$MODE"
+    if [[ ! -f "$DST/train/best.pt" ]]; then
+      python -m taskflow.train --data "$DATA" --out "$DST/train" --mode "$MODE" --device "$DEVICE" --seed "$SEED" --epochs "$EPOCHS" --horizon "$HORIZON" --batch-size "$BATCH" --workers "$WORKERS"
+    else
+      echo "Existing checkpoint $DST/train/best.pt (not retraining; use a fresh BASE for changed config)"
+    fi
+    for SPLIT in $SPLITS; do
+      python -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$BATCH" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
+    done
+    python -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES"
+  done
+  for SPLIT in $SPLITS reactive_toy; do
+    if [[ -f "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" ]]; then
+      for MODE in $MODES; do
+        [[ "$MODE" == relative ]] && continue
+        python -m taskflow.compare --baseline "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$MODE/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${MODE}_vs_relative_${SPLIT}.json"
+      done
+    fi
+  done
+  for SPLIT in $SPLITS reactive_toy; do
+    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid; do
+      A="${PAIR%:*}"; B="${PAIR#*:}"
+      if [[ -f "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" && -f "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" ]]; then
+        python -m taskflow.compare --baseline "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${B}_vs_${A}_${SPLIT}.json"
+      fi
+    done
+  done
+done
+python -m taskflow.pilot --data "$DATA" --out "$BASE/observational" --device "$DEVICE" --workers "$WORKERS" --batch-size "$BATCH" --horizon 10
+echo "Completed: $BASE"

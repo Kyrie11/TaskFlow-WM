@@ -1,0 +1,9 @@
+{
+  "heldout_training": 10,
+  "train": 18,
+  "val": 2,
+  "training_raw": 30,
+  "test_ood": 4,
+  "test_id": 8,
+  "validation_raw": 12
+}
