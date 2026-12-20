@@ -21,8 +21,9 @@ def run(a):
             if a.max_batches and j>=a.max_batches:break
             b=move(b,device)
             # Fixed anchor during V0/V1: track selection uses anchor observations.
-            start=10
-            loss,metrics=train_loss(model,b,start,steps)
+            start=int(torch.randint(10,min(60,90-steps)+1,(1,),generator=rng)) if a.random_anchor else 10
+            # At later anchors, keep anchor-time selected tracks; ego must still be valid.
+            loss,metrics=train_loss(model,b,start,steps,a.objective)
             if not torch.isfinite(loss):raise FloatingPointError(f'Nonfinite loss epoch {epoch}, batch {j}')
             opt.zero_grad(set_to_none=True);loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True);opt.step()
@@ -32,7 +33,7 @@ def run(a):
         with torch.no_grad():
             for j,b in enumerate(val):
                 if a.max_val_batches and j>=a.max_val_batches:break
-                _,m=train_loss(model,move(b,device),10,a.horizon)
+                _,m=train_loss(model,move(b,device),10,a.horizon,a.objective)
                 vs+=m['motion']*m['count'];vn+=m['count']
         if n==0 or vn==0:raise RuntimeError('No train/validation batches')
         score=vs/vn
@@ -52,6 +53,7 @@ def main():
     p.add_argument('--batch-size',type=int,default=16);p.add_argument('--workers',type=int,default=2)
     p.add_argument('--hidden',type=int,default=96);p.add_argument('--lr',type=float,default=.0005)
     p.add_argument('--horizon',type=int,default=10);p.add_argument('--warmup',type=int,default=2)
+    p.add_argument('--objective',choices=['auto','legacy','robust'],default='auto');p.add_argument('--random-anchor',action='store_true')
     p.add_argument('--max-batches',type=int,default=0);p.add_argument('--max-val-batches',type=int,default=0)
     a=p.parse_args(); assert a.hidden%4==0 and 1<=a.horizon<=80 and a.epochs>0
     run(a)

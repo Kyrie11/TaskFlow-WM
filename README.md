@@ -111,3 +111,6 @@ python scripts/collect_results.py --run runs/pilot_seed17 --out runs/pilot_seed1
 | paired/*.json | candidate - relative，scene-cluster paired bootstrap 95% CI | 负的误差差值优；方向准确率相反；多随机种子另行汇总 |
 
 不要把 toy 数值、观测性 ridge 的 slope 或 held-out layout 单独作为跨场景因果迁移结论。更多门槛和软件边界见 docs/DESIGN.md。
+
+## V1.1 and V2a (new)
+See [docs/V11_V2A.md](docs/V11_V2A.md) for the seed-17 audit, new modes and exact staged WOMD commands. Run `bash scripts/run_v11_smoke.sh runs/smoke_v11` first. Original model modes and checkpoint shapes remain compatible. The V2a restricted geometry/controller experiment is not full task discovery; do not equate its binding with learned driver intent.

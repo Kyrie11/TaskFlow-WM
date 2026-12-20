@@ -68,7 +68,7 @@ def main():
             mask=obs.clone();mask[:,:,0]=False
             if device.type=='cuda':torch.cuda.synchronize()
             t=time.perf_counter()
-            mean=rollout(m,b,10,h,replay_ego=a.logged_ego)['x']
+            rr=rollout(m,b,10,h,replay_ego=a.logged_ego);mean=rr['x']
             if device.type=='cuda':torch.cuda.synchronize()
             lat.append(1000*(time.perf_counter()-t)/B)
             samples=torch.stack([rollout(m,b,10,h,noise=torch.randn((B,h,N,2),device=device,generator=rng),replay_ego=a.logged_ego)['x'] for _ in range(a.samples)])
@@ -82,6 +82,19 @@ def main():
             joint=torch.stack([avg((s[...,:2]-y[...,:2]).norm(dim=-1),mask,(1,2)) for s in samples]).min(0).values
             collision=sat_collision(mean,active[:,None].expand(-1,h,-1),b['size']).float().mean(1)
             goldcol=sat_collision(y,obs,b['size']).float().mean(1)
+            matched_collision=sat_collision(mean,obs,b['size']).float().mean(1)
+            # Compare map proxy on the same logged validity mask, not an absolute safety metric.
+            gp=y[...,:2];gl=b['lanes'];gq=gl[...,:2];gd=gl[...,2:]-gq
+            gr=gp[:,:,:,None]-gq[:,None,None];ga=((gr*gd[:,None,None]).sum(-1)/gd.square().sum(-1).clamp_min(.01)[:,None,None]).clamp(0,1)
+            gdist=(gr-ga[...,None]*gd[:,None,None]).norm(dim=-1).masked_fill(~b['lane_mask'][:,None,None],1e4).min(-1).values
+            goldoff=avg((gdist>4).float(),mask,(1,2))
+            tgrid=torch.arange(1,h+1,device=device)*.1; init=b['x'][:,10]; hh=torch.stack((init[...,2].cos(),init[...,2].sin()),-1)
+            cv=init[:,None,:,:2]+tgrid[None,:,None,None]*init[:,None,:,3:4]*hh[:,None]
+            cvade=avg((cv-y[...,:2]).norm(dim=-1),mask,(1,2))
+            if rr['binding']:
+                resolved=torch.stack([q['resolved'] for q in rr['binding']],1);ids=torch.stack([q['lane'] for q in rr['binding']],1);frontids=torch.stack([q['front'] for q in rr['binding']],1)
+                laterr=torch.stack([q['lat_error'] for q in rr['binding']],1);nom=torch.stack([q['nominal'] for q in rr['binding']],1)
+                delta_control=(rr['u']-nom).abs()
             # nearest lane centerline proxy; map coverage is not drivable-area containment.
             p=mean[...,:2];lan=b['lanes'];q=lan[...,:2];d=lan[...,2:]-q
             r=p[:,:,:,None]-q[:,None,None]; alpha=((r*d[:,None,None]).sum(-1)/d.square().sum(-1).clamp_min(.01)[:,None,None]).clamp(0,1)
@@ -101,11 +114,13 @@ def main():
                 row=dict(sid=b['sid'][i],layout=b['layout'][i],near_ego=bool(((b['x'][i,10,:,:2]-b['x'][i,10,0,:2]).norm(dim=-1)[1:]<25).logical_and(active[i,1:]).any()),
                     ade_m=float(ade[i]),fde_m=float(fde[i]) if mask[i,-1].any() else None,
                     min_joint_ade_m=float(joint[i]),energy_m=float(energy[i]),collision_tick_fraction=float(collision[i]),
-                    logged_collision_tick_fraction=float(goldcol[i]),lane_dist_gt4_fraction=float(off[i]) if b['lane_mask'][i].any() else None,
+                    logged_collision_tick_fraction=float(goldcol[i]),matched_collision_tick_fraction=float(matched_collision[i]),cv_ade_m=float(cvade[i]),logged_lane_dist_gt4_fraction=float(goldoff[i]) if b['lane_mask'][i].any() else None,lane_dist_gt4_fraction=float(off[i]) if b['lane_mask'][i].any() else None,
                     ego_replay_ade_m=float(egoerr[i]),valid_agent_ticks=int(mask[i].sum()),
                     heading_mae_rad=float(heading[i][mask[i]].mean()),jerk_abs_mean=float(jerk[i][predmask[i]].mean()),
                     lateral_acc_abs_mean=float(lateral_acc[i][predmask[i]].mean()),
                     envelope_violation_fraction=float(violation[i][predmask[i]].float().mean()))
+                if rr['binding']:
+                    bm=predmask[i]; rm=bm&resolved[i]; row.update(binding_resolved_fraction=float(resolved[i][bm].float().mean()),binding_null_fraction=float((ids[i][bm]<0).float().mean()),binding_change_fraction=float(((ids[i]!=ids[i,0])&bm).sum()/bm.sum()),front_binding_change_fraction=float(((frontids[i]!=frontids[i,0])&bm).sum()/bm.sum()),binding_lateral_error_m=float(laterr[i][rm].mean()) if rm.any() else None,nominal_accel_residual_mean=float(delta_control[i,...,0][rm].mean()) if rm.any() else None,nominal_curvature_residual_mean=float(delta_control[i,...,1][rm].mean()) if rm.any() else None)
                 for t_idx in (5,10,20,40,80):
                     if t_idx<=h:
                         mm=mask[i,t_idx-1]

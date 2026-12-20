@@ -75,7 +75,7 @@ def map_arrays(s,origin,yaw,m,k,radius=120.):
     layout='junction' if cm.any() and np.linalg.norm(conflicts[cm],axis=1).min()<40 else 'corridor'
     return lanes,lane_ids,lm,conflicts,cm,layout
 
-def convert(s,n=32,m=256,k=32):
+def convert(s,n=32,m=256,k=32,map_policy="legacy"):
     T=len(s.timestamps_seconds); c=s.current_time_index
     if T!=91 or c!=10:return None,'unexpected_clock'
     if not np.allclose(np.diff(s.timestamps_seconds),.1,atol=.002):return None,'unexpected_dt'
@@ -107,16 +107,20 @@ def convert(s,n=32,m=256,k=32):
                 x[i,j,5]=np.clip(d/(.1*max(x[i,j,3],1.)), -.22,.22) if x[i,j,3]>=1 else 0
     if not valid[c:,0].all():return None,'ego_nonfinite'
     if len(tracks)<2:return None,'no_other_vehicle'
-    lanes,lane_ids,lm,conflicts,cm,layout=map_arrays(s,origin,yaw,m,k)
-    return dict(x=x,valid=valid,size=size,ids=ids,lanes=lanes,lane_ids=lane_ids,lane_mask=lm,
-                conflicts=conflicts,conflict_mask=cm,sid=np.array(s.scenario_id),layout=np.array(layout)),None
+    # Freeze the original layout definition at 256/32, even with a larger map crop.
+    lanes,lane_ids,lm,conflicts,cm,layout=map_arrays(s,origin,yaw,256 if map_policy=="agent" else m,32 if map_policy=="agent" else k)
+    geom=dict(lanes=lanes,lane_ids=lane_ids,lane_mask=lm,conflicts=conflicts,conflict_mask=cm)
+    if map_policy=="agent":
+        from .map_v11 import build
+        geom=build(s,origin,yaw,x[c,valid[c],:2],m,k)
+    return dict(x=x,valid=valid,size=size,ids=ids,sid=np.array(s.scenario_id),layout=np.array(layout),**geom),None
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--root',required=True);p.add_argument('--out',required=True)
     p.add_argument('--max-train-records',type=int,default=0);p.add_argument('--max-validation-records',type=int,default=0)
     p.add_argument('--agents',type=int,default=32);p.add_argument('--lanes',type=int,default=256);p.add_argument('--conflicts',type=int,default=32)
-    p.add_argument('--seed',type=int,default=17);p.add_argument('--holdout-layout',choices=['none','junction','corridor'],default='junction')
+    p.add_argument('--map-policy',choices=['legacy','agent'],default='legacy');p.add_argument('--seed',type=int,default=17);p.add_argument('--holdout-layout',choices=['none','junction','corridor'],default='junction')
     a=p.parse_args()
     from waymo_open_dataset.protos import scenario_pb2
     w=Writer(a.out); counts=collections.Counter(); seen=set()
@@ -132,7 +136,7 @@ def main():
                 s=scenario_pb2.Scenario(); s.ParseFromString(data)
                 if s.scenario_id in seen:counts['duplicate']+=1;continue
                 seen.add(s.scenario_id)
-                item,err=convert(s,a.agents,a.lanes,a.conflicts)
+                item,err=convert(s,a.agents,a.lanes,a.conflicts,a.map_policy)
                 if err:counts[err]+=1;continue
                 split=split_for(s.scenario_id,source,str(item['layout']),a.holdout_layout)
                 if split is None:counts['heldout_training']+=1;continue

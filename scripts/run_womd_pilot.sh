@@ -13,6 +13,11 @@ HORIZON="${HORIZON:-10}"
 EVAL_HORIZON="${EVAL_HORIZON:-20}"
 SAMPLES="${SAMPLES:-4}"
 MAX_SCENES="${MAX_SCENES:-0}"
+OBJECTIVE="${OBJECTIVE:-auto}"
+RANDOM_ANCHOR="${RANDOM_ANCHOR:-0}"
+EXTRA=(); [[ "$RANDOM_ANCHOR" == 1 ]] && EXTRA+=(--random-anchor)
+TOY_SCENES="${TOY_SCENES:-64}"
+RUN_OBS="${RUN_OBS:-1}"
 mkdir -p "$BASE"
 python - <<'PY' > "$BASE/environment.txt"
 import platform,sys,torch,numpy
@@ -25,7 +30,7 @@ git rev-parse HEAD >> "$BASE/environment.txt" 2>/dev/null || true
 cp "$DATA/manifest.json" "$BASE/data_manifest.json"
 python -m taskflow.audit --data "$DATA" --out "$BASE/data_audit.json" --device "$DEVICE" --batch-size "$BATCH" --workers "$WORKERS"
 if [[ ! -f "$BASE/toy/manifest.json" ]]; then
-  python -m taskflow.synthetic --out "$BASE/toy" --train 16 --val 8 --test 64
+  python -m taskflow.synthetic --out "$BASE/toy" --train 16 --val 8 --test "$TOY_SCENES"
 fi
 SPLITS=$(python - "$DATA" <<'PY'
 import json,sys
@@ -39,14 +44,14 @@ for SEED in $SEEDS; do
   for MODE in $MODES; do
     DST="$BASE/seed_$SEED/$MODE"
     if [[ ! -f "$DST/train/best.pt" ]]; then
-      python -m taskflow.train --data "$DATA" --out "$DST/train" --mode "$MODE" --device "$DEVICE" --seed "$SEED" --epochs "$EPOCHS" --horizon "$HORIZON" --batch-size "$BATCH" --workers "$WORKERS"
+      python -m taskflow.train --data "$DATA" --out "$DST/train" --mode "$MODE" --device "$DEVICE" --seed "$SEED" --epochs "$EPOCHS" --horizon "$HORIZON" --batch-size "$BATCH" --workers "$WORKERS" --objective "$OBJECTIVE" "${EXTRA[@]}"
     else
       echo "Existing checkpoint $DST/train/best.pt (not retraining; use a fresh BASE for changed config)"
     fi
     for SPLIT in $SPLITS; do
       python -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$BATCH" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
     done
-    python -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES"
+    python -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --max-scenes "$TOY_SCENES"
   done
   for SPLIT in $SPLITS reactive_toy; do
     if [[ -f "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" ]]; then
@@ -57,7 +62,7 @@ for SEED in $SEEDS; do
     fi
   done
   for SPLIT in $SPLITS reactive_toy; do
-    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid; do
+    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid raw:exposure v11_relative:v11_resource v11_global:v11_resource v11_map_raw:v11_resource v11_resource:v11_raw v11_resource:v11_exposure v11_raw:v11_exposure v11_raw:v11_hybrid v11_exposure:v11_hybrid v11_resource:v2a_persistent v11_resource:v2a_refresh v2a_refresh:v2a_persistent; do
       A="${PAIR%:*}"; B="${PAIR#*:}"
       if [[ -f "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" && -f "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" ]]; then
         python -m taskflow.compare --baseline "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${B}_vs_${A}_${SPLIT}.json"
@@ -65,5 +70,7 @@ for SEED in $SEEDS; do
     done
   done
 done
-python -m taskflow.pilot --data "$DATA" --out "$BASE/observational" --device "$DEVICE" --workers "$WORKERS" --batch-size "$BATCH" --horizon 10
+if [[ "$RUN_OBS" == 1 ]]; then
+  python -m taskflow.pilot --data "$DATA" --out "$BASE/observational" --device "$DEVICE" --workers "$WORKERS" --batch-size "$BATCH" --horizon 10
+fi
 echo "Completed: $BASE"

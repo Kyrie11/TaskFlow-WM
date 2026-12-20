@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "taskflow-wm-pilot"
-version = "0.1.0"
+version = "0.2.0"
 description = "TaskFlow-WM V0/V1 resource-relative research pilot"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24,<3", "torch>=2.1"]

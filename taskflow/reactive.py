@@ -47,6 +47,16 @@ def main():
                     keep=target&(abs(R)>.1)
                     row['R_direction_accuracy_'+k]=float(np.mean(np.sign(Rp[keep])==np.sign(R[keep]))) if keep.any() else None
                     row['R_nontrivial_count_'+k]=int(keep.sum())
+                    # Nonreactive baseline and false response on nearly unresponsive actors.
+                    row['zero_R_velocity_mae_'+k]=float(np.mean(abs(R[active])))
+                    row['zero_R_follower_velocity_mae_'+k]=float(np.mean(abs(R[target]))) if target.any() else None
+                    unaffected=active&(abs(R)<.05);affected=active&(abs(R)>.1)
+                    row['unaffected_pred_abs_'+k]=float(np.mean(abs(Rp[unaffected]))) if unaffected.any() else None
+                    row['affected_R_mae_'+k]=float(np.mean(abs(Rp[affected]-R[affected]))) if affected.any() else None
+                    row['affected_count_'+k]=int(affected.sum())
+                    row['affected_signed_bias_'+k]=float(np.mean((Rp[affected]-R[affected])*np.sign(R[affected]))) if affected.any() else None
+                    row['positive_direction_accuracy_'+k]=float(np.mean(Rp[keep&(R>0)]>0)) if (keep&(R>0)).any() else None
+                    row['negative_direction_accuracy_'+k]=float(np.mean(Rp[keep&(R<0)]<0)) if (keep&(R<0)).any() else None
                     gp=pred[:,z,0,0,None]-pred[:,z,:,0];gg=truth[:,z,0,0,None]-truth[:,z,:,0]
                     for label,ii,jj in [('T',1,0),('D',2,0),('R',1,2)]:
                         row[f'{label}_gap_mae_{k}']=float(np.mean(abs((gp[ii]-gp[jj]-gg[ii]+gg[jj])[target]))) if target.any() else None

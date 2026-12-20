@@ -1,11 +1,12 @@
 import torch
 from torch import nn
 from .features import features,DIM
-from .physics import decode,inverse_target,step,wrap
+from .physics import decode,inverse_target,step,wrap,bounds
 
 class WorldModel(nn.Module):
     def __init__(self,mode='relative',hidden=96):
         super().__init__(); self.mode=mode;self.hidden=hidden
+        self.updated=mode.startswith(('v11_','v2a_')); self.task=mode.startswith('v2a_')
         self.hist=nn.Sequential(nn.Linear(11,hidden),nn.SiLU(),nn.Linear(hidden,hidden))
         self.gru=nn.GRUCell(hidden,hidden)
         self.context=nn.Sequential(nn.Linear(DIM+hidden,hidden),nn.SiLU(),nn.LayerNorm(hidden))
@@ -13,7 +14,10 @@ class WorldModel(nn.Module):
         self.head=nn.Sequential(nn.Linear(hidden*2,hidden),nn.SiLU(),nn.Linear(hidden,4))
     def update(self,x,mask,b,h):
         ego=torch.zeros_like(mask,dtype=x.dtype);ego[:,0]=1
-        z=torch.cat((x[...,:2]/50,x[...,2:3].sin(),x[...,2:3].cos(),x[...,3:4]/30,
+        pos=x[...,:2]; yaw=x[...,2:3]
+        if self.updated and self.mode!='v11_global':
+            e=x[:,0:1,2];d=pos-x[:,0:1,:2];pos=torch.stack((d[...,0]*e.cos()+d[...,1]*e.sin(),-d[...,0]*e.sin()+d[...,1]*e.cos()),-1);yaw=wrap(yaw-x[:,0:1,2:3])
+        z=torch.cat((pos/50,yaw.sin(),yaw.cos(),x[...,3:4]/30,
                      x[...,4:5]/5,x[...,5:6]/.22,b['size']/5,ego[...,None],mask[...,None]),-1)
         z=self.hist(z)*mask[...,None]
         hnew=self.gru(z.flatten(0,1),h.flatten(0,1)).reshape_as(h)
@@ -23,22 +27,38 @@ class WorldModel(nn.Module):
         for t in range(max(0,start-10),start):
             h=self.update(x[:,t],b['valid'][:,t],b,h)
         return h
-    def decide(self,x,mask,b,h):
+    def decide(self,x,mask,b,h,anchor=None):
         h=self.update(x,mask,b,h)
-        z=self.context(torch.cat((h,features(x,mask,b,self.mode)),-1))
+        f=features(x,mask,b,self.mode)
+        if self.task:
+            from .binding import anchored
+            ftask,_,_,_=anchored(x,mask,b,anchor)
+            f=torch.cat((f[...,:32],ftask.clamp(-5,5)),-1)
+        z=self.context(torch.cat((h,f),-1))
         a,_=self.attn(z,z,z,key_padding_mask=~mask,need_weights=False)
         out=self.head(torch.cat((z,a),-1))
         return out[...,:2],out[...,2:].clamp(-3,1),h
 
-def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_ego=False):
+def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_ego=False,task_anchor=None,nominal_only=False):
     x=b['x'][:,start]; mask=b['valid'][:,start]; h=model.init(b,start)
     if not mask[:,0].all():raise ValueError('Ego must be valid at rollout start')
-    ys=[]; us=[]; mus=[]; logs=[]; xs=[]
+    ys=[]; us=[]; mus=[]; logs=[]; xs=[]; los=[]; his=[]; bind=[]
+    anchor=None
+    if model.task:
+        from .binding import birth,anchored
+        anchor=birth(x,mask,b) if task_anchor is None else task_anchor
     for j in range(steps):
         xs.append(x)
-        mu,log,h=model.decide(x,mask,b,h)
+        if model.task and model.mode=='v2a_refresh':anchor=birth(x,mask,b)
+        mu,log,h=model.decide(x,mask,b,h,anchor)
         z=mu if noise is None else mu+log.exp()*noise[:,j]
-        u=decode(x,z)
+        lo,hi=bounds(x)
+        if model.task:
+            _,lo,hi,diag=anchored(x,mask,b,anchor);bind.append(diag)
+        u=lo+(hi-lo)*(.5+.5*z.tanh());los.append(lo);his.append(hi)
+        if nominal_only:
+            if not model.task:raise ValueError("Nominal controller requires V2a")
+            u=diag["nominal"]
         if freeze is not None:u=torch.cat((u[:,:1],freeze[:,j,1:]),1)
         if ego_actions is None:
             # Inverse proxy is used ONLY by integrator, never decide().
@@ -50,9 +70,10 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
         y=torch.where(mask[...,None],y,x)
         ys.append(y);us.append(u);mus.append(mu);logs.append(log)
         x=y
-    return dict(x=torch.stack(ys,1),u=torch.stack(us,1),mu=torch.stack(mus,1),log=torch.stack(logs,1),pre=torch.stack(xs,1))
+    return dict(x=torch.stack(ys,1),u=torch.stack(us,1),mu=torch.stack(mus,1),log=torch.stack(logs,1),pre=torch.stack(xs,1),lo=torch.stack(los,1),hi=torch.stack(his,1),binding=bind)
 
-def train_loss(model,b,start,steps):
+def train_loss(model,b,start,steps,objective="auto"):
+    if objective=="robust" or (objective=="auto" and model.updated):return robust_loss(model,b,start,steps)
     r=rollout(model,b,start,steps)
     y=b['x'][:,start+1:start+steps+1]; x=b['x'][:,start:start+steps]
     m=b['valid'][:,start,None]&b['valid'][:,start+1:start+steps+1]&b['valid'][:,start:start+steps]
@@ -73,3 +94,31 @@ def train_loss(model,b,start,steps):
     loss=nll+.5*motion
     return loss,{'loss':loss.detach().item(),'proxy_nll':nll.detach().item(),'motion':motion.detach().item(),
                  'projection_error':(clip*mask).sum().detach().item()/max(1,mask.sum().item()),'count':int(denom)}
+
+
+def robust_loss(model,b,start,steps):
+    """Censored proxy labels are not treated as exact Gaussian targets.
+    Reliable single-tick proxy supervision + rollout measurement loss.
+    Stochastic variance receives a proper univariate energy-score term on
+    one-step velocity/yaw. No claim of full trajectory likelihood.
+    """
+    r=rollout(model,b,start,steps); y=b['x'][:,start+1:start+steps+1];x=b['x'][:,start:start+steps]
+    m=b['valid'][:,start,None]&b['valid'][:,start+1:start+steps+1]&b['valid'][:,start:start+steps];m=m.clone();m[:,:,0]=False
+    denom=m.sum().clamp_min(1);_,u,clip,km=inverse_target(x[:,0],y[:,0]);lo=r['lo'][:,0];hi=r['hi'][:,0]
+    # Original inverse residual, plus residual caused by the task controller's smaller control support.
+    feasible=(u>lo+1e-4)&(u<hi-1e-4)&(hi-lo>1e-5)
+    reliable=torch.stack((m[:,0],m[:,0]&km),-1)&(clip<x.new_tensor([.25,.005]))&feasible
+    z=torch.atanh((2*(u-lo)/(hi-lo).clamp_min(1e-6)-1).clamp(-.98,.98))
+    mu,log=r['mu'][:,0],r['log'][:,0]; nll=(.5*((z-mu)*(-log).exp()).square()+log)
+    nll=(nll*reliable).sum()/reliable.sum().clamp_min(1)
+    pred=r['x']; e=(pred[...,:2]-y[...,:2]).square().sum(-1).clamp_min(1e-8).sqrt();v=(pred[...,3]-y[...,3]).abs();ang=wrap(pred[...,2]-y[...,2]).abs()
+    motion=((torch.nn.functional.smooth_l1_loss(e,torch.zeros_like(e),reduction='none')+.3*v+.2*ang)*m).sum()/denom
+    # Two samples, independent noises; only measured first transition, including stopped agents.
+    def sample():
+        q=mu+log.exp()*torch.randn_like(mu);return step(x[:,0],lo+(hi-lo)*(.5+.5*q.tanh()))
+    s1,s2=sample(),sample();target=y[:,0]
+    dist=lambda a,b:(a[...,3]-b[...,3]).abs()+.5*wrap(a[...,2]-b[...,2]).abs()
+    score=(.5*(dist(s1,target)+dist(s2,target))-.5*dist(s1,s2))
+    score=(score*m[:,0]).sum()/m[:,0].sum().clamp_min(1)
+    loss=.15*nll+motion+.5*score
+    return loss,dict(loss=float(loss.detach()),proxy_nll=float(nll.detach()),motion=float(motion.detach()),projection_error=float((clip*torch.stack((m[:,0],m[:,0]&km),-1)).sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),count=int(denom),reliable_proxy_fraction=float(reliable.sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),measurement_score=float(score.detach()))

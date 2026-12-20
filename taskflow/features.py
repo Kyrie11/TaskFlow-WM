@@ -143,3 +143,19 @@ def features(x,valid,b,mode,return_parts=False):
            'hybrid':(raw,res,exp)}
     out=torch.cat(slots[mode],-1).clamp(-5,5)*valid[...,None]
     return (out,meta) if return_parts else out
+
+LEGACY_MODES=MODES
+V11_MODES=tuple('v11_'+m for m in LEGACY_MODES)
+V2A_MODES=('v2a_persistent','v2a_refresh')
+MODES=LEGACY_MODES+V11_MODES+V2A_MODES
+legacy_features=features
+
+def features(x,valid,b,mode,return_parts=False):
+    if mode.startswith('v11_'):
+        from .features_v11 import context
+        if return_parts:raise ValueError('Use features_v11.context(return_meta=True)')
+        return context(x,valid,b,mode)
+    if mode.startswith('v2a_'):
+        from .features_v11 import context
+        return context(x,valid,b,'v11_resource')
+    return legacy_features(x,valid,b,mode,return_parts)
