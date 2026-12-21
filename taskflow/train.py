@@ -53,7 +53,7 @@ def main():
     p.add_argument('--batch-size',type=int,default=16);p.add_argument('--workers',type=int,default=2)
     p.add_argument('--hidden',type=int,default=96);p.add_argument('--lr',type=float,default=.0005)
     p.add_argument('--horizon',type=int,default=10);p.add_argument('--warmup',type=int,default=2)
-    p.add_argument('--objective',choices=['auto','legacy','robust'],default='auto');p.add_argument('--random-anchor',action='store_true')
+    p.add_argument('--objective',choices=['auto','legacy','robust','measurement'],default='auto');p.add_argument('--random-anchor',action='store_true')
     p.add_argument('--max-batches',type=int,default=0);p.add_argument('--max-val-batches',type=int,default=0)
     a=p.parse_args(); assert a.hidden%4==0 and 1<=a.horizon<=80 and a.epochs>0
     run(a)

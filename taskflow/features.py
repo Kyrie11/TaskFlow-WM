@@ -147,7 +147,9 @@ def features(x,valid,b,mode,return_parts=False):
 LEGACY_MODES=MODES
 V11_MODES=tuple('v11_'+m for m in LEGACY_MODES)
 V2A_MODES=('v2a_persistent','v2a_refresh')
-MODES=LEGACY_MODES+V11_MODES+V2A_MODES
+V12_MODES=('v12_exposure_pair','v12_exposure_temporal','v12_hybrid_temporal')
+V2B_MODES=('v2b_feature_refresh','v2b_feature_persistent','v2b_bind_only','v2b_anchor_only')
+MODES=LEGACY_MODES+V11_MODES+V2A_MODES+V12_MODES+V2B_MODES
 legacy_features=features
 
 def features(x,valid,b,mode,return_parts=False):
@@ -155,7 +157,10 @@ def features(x,valid,b,mode,return_parts=False):
         from .features_v11 import context
         if return_parts:raise ValueError('Use features_v11.context(return_meta=True)')
         return context(x,valid,b,mode)
-    if mode.startswith('v2a_'):
+    if mode.startswith('v12_'):
+        from .exposure_v12 import features as exposure_features
+        return exposure_features(x,valid,b,mode)
+    if mode.startswith(('v2a_','v2b_')):
         from .features_v11 import context
         return context(x,valid,b,'v11_resource')
     return legacy_features(x,valid,b,mode,return_parts)

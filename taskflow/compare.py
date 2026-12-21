@@ -15,13 +15,13 @@ def main():
         one,two=[json.loads(q.read_text()) for q in mp]
         for k in ('manifest_sha256','split'):
             if one.get(k)!=two.get(k):raise ValueError(f'Comparison metadata mismatch: {k}')
-        for k in ('horizon','samples','seed','batch_size','logged_ego','max_scenes'):
+        for k in ('horizon','samples','seed','batch_size','logged_ego','max_scenes','profile_suite'):
             if one.get('config',{}).get(k)!=two.get('config',{}).get(k):raise ValueError(f'Comparison config mismatch: {k}')
     x=read(a.baseline);y=read(a.candidate)
     if set(x)!=set(y):raise ValueError('Paired comparisons require identical scene IDs')
     rng=np.random.default_rng(a.seed);out={}
     for k in next(iter(x.values())):
-        if k in ('sid','layout','near_ego'):continue
+        if k in ('sid','layout','near_ego') or k not in next(iter(y.values())):continue
         vals={}
         for sid in sorted(x):
             if x[sid][k] and y[sid][k]:

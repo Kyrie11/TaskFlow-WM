@@ -18,6 +18,7 @@ RANDOM_ANCHOR="${RANDOM_ANCHOR:-0}"
 EXTRA=(); [[ "$RANDOM_ANCHOR" == 1 ]] && EXTRA+=(--random-anchor)
 TOY_SCENES="${TOY_SCENES:-64}"
 RUN_OBS="${RUN_OBS:-1}"
+printf 'Effective config: DATA=%s BASE=%s MODES=%s SEEDS=%s OBJECTIVE=%s\n' "$DATA" "$BASE" "$MODES" "$SEEDS" "$OBJECTIVE"
 mkdir -p "$BASE"
 python - <<'PY' > "$BASE/environment.txt"
 import platform,sys,torch,numpy
@@ -46,6 +47,16 @@ for SEED in $SEEDS; do
     if [[ ! -f "$DST/train/best.pt" ]]; then
       python -m taskflow.train --data "$DATA" --out "$DST/train" --mode "$MODE" --device "$DEVICE" --seed "$SEED" --epochs "$EPOCHS" --horizon "$HORIZON" --batch-size "$BATCH" --workers "$WORKERS" --objective "$OBJECTIVE" "${EXTRA[@]}"
     else
+      if [[ "${STRICT_RUN:-0}" == 1 ]]; then
+        python - "$DST" "$DATA" "$MODE" "$SEED" "$EPOCHS" "$BATCH" "$HORIZON" "$OBJECTIVE" <<'CHECK'
+import json,sys,hashlib
+from pathlib import Path
+p=Path(sys.argv[1])/'train'; data,mode,seed,epochs,batch,horizon,obj=sys.argv[2:]
+c=json.loads((p/'config.json').read_text()); rows=[json.loads(l) for l in (p/'history.jsonl').read_text().splitlines()]
+expected=dict(mode=mode,seed=int(seed),epochs=int(epochs),batch_size=int(batch),horizon=int(horizon),objective=obj,manifest_sha256=hashlib.sha256((Path(data)/'manifest.json').read_bytes()).hexdigest())
+if any(c.get(k)!=v for k,v in expected.items()) or not rows or rows[-1]['epoch']!=int(epochs) or not (p/'latest.pt').is_file():raise RuntimeError('Incomplete or mismatched checkpoint; use fresh --base')
+CHECK
+      fi
       echo "Existing checkpoint $DST/train/best.pt (not retraining; use a fresh BASE for changed config)"
     fi
     for SPLIT in $SPLITS; do
@@ -62,7 +73,7 @@ for SEED in $SEEDS; do
     fi
   done
   for SPLIT in $SPLITS reactive_toy; do
-    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid raw:exposure v11_relative:v11_resource v11_global:v11_resource v11_map_raw:v11_resource v11_resource:v11_raw v11_resource:v11_exposure v11_raw:v11_exposure v11_raw:v11_hybrid v11_exposure:v11_hybrid v11_resource:v2a_persistent v11_resource:v2a_refresh v2a_refresh:v2a_persistent; do
+    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid raw:exposure v11_relative:v11_resource v11_global:v11_resource v11_map_raw:v11_resource v11_resource:v11_raw v11_resource:v11_exposure v11_raw:v11_exposure v11_raw:v11_hybrid v11_exposure:v11_hybrid v11_resource:v2a_persistent v11_resource:v2a_refresh v2a_refresh:v2a_persistent v11_exposure:v12_exposure_pair v12_exposure_pair:v12_exposure_temporal v12_exposure_temporal:v12_hybrid_temporal v11_resource:v2b_feature_refresh v2b_feature_refresh:v2b_feature_persistent v2b_feature_persistent:v2a_persistent v2a_refresh:v2b_bind_only v2a_refresh:v2b_anchor_only v2b_bind_only:v2a_persistent v2b_anchor_only:v2a_persistent; do
       A="${PAIR%:*}"; B="${PAIR#*:}"
       if [[ -f "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" && -f "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" ]]; then
         python -m taskflow.compare --baseline "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${B}_vs_${A}_${SPLIT}.json"

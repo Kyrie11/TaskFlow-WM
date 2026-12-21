@@ -6,7 +6,7 @@ from .physics import decode,inverse_target,step,wrap,bounds
 class WorldModel(nn.Module):
     def __init__(self,mode='relative',hidden=96):
         super().__init__(); self.mode=mode;self.hidden=hidden
-        self.updated=mode.startswith(('v11_','v2a_')); self.task=mode.startswith('v2a_')
+        self.updated=mode.startswith(('v11_','v12_','v2a_','v2b_')); self.task=mode.startswith(('v2a_','v2b_')); self.task_bounds= self.task and not mode.startswith('v2b_feature_')
         self.hist=nn.Sequential(nn.Linear(11,hidden),nn.SiLU(),nn.Linear(hidden,hidden))
         self.gru=nn.GRUCell(hidden,hidden)
         self.context=nn.Sequential(nn.Linear(DIM+hidden,hidden),nn.SiLU(),nn.LayerNorm(hidden))
@@ -49,12 +49,21 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
         anchor=birth(x,mask,b) if task_anchor is None else task_anchor
     for j in range(steps):
         xs.append(x)
-        if model.task and model.mode=='v2a_refresh':anchor=birth(x,mask,b)
+        if model.task:
+            if model.mode in ('v2a_refresh','v2b_feature_refresh'):anchor=birth(x,mask,b)
+            elif model.mode in ('v2b_bind_only','v2b_anchor_only'):
+                fresh=birth(x,mask,b)
+                if model.mode=='v2b_bind_only':
+                    # Refresh numeric anchors in the geometry of the fixed IDs.
+                    from .binding import refresh_values
+                    anchor=refresh_values(x,mask,b,anchor)
+                else:anchor=dict(anchor,lane=fresh['lane'],front=fresh['front'])
         mu,log,h=model.decide(x,mask,b,h,anchor)
         z=mu if noise is None else mu+log.exp()*noise[:,j]
         lo,hi=bounds(x)
         if model.task:
-            _,lo,hi,diag=anchored(x,mask,b,anchor);bind.append(diag)
+            _,tlo,thi,diag=anchored(x,mask,b,anchor);bind.append(diag)
+            if model.task_bounds:lo,hi=tlo,thi
         u=lo+(hi-lo)*(.5+.5*z.tanh());los.append(lo);his.append(hi)
         if nominal_only:
             if not model.task:raise ValueError("Nominal controller requires V2a")
@@ -73,6 +82,7 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
     return dict(x=torch.stack(ys,1),u=torch.stack(us,1),mu=torch.stack(mus,1),log=torch.stack(logs,1),pre=torch.stack(xs,1),lo=torch.stack(los,1),hi=torch.stack(his,1),binding=bind)
 
 def train_loss(model,b,start,steps,objective="auto"):
+    if objective=="measurement":return robust_loss(model,b,start,steps,proxy_weight=0.)
     if objective=="robust" or (objective=="auto" and model.updated):return robust_loss(model,b,start,steps)
     r=rollout(model,b,start,steps)
     y=b['x'][:,start+1:start+steps+1]; x=b['x'][:,start:start+steps]
@@ -96,7 +106,7 @@ def train_loss(model,b,start,steps,objective="auto"):
                  'projection_error':(clip*mask).sum().detach().item()/max(1,mask.sum().item()),'count':int(denom)}
 
 
-def robust_loss(model,b,start,steps):
+def robust_loss(model,b,start,steps,proxy_weight=.15):
     """Censored proxy labels are not treated as exact Gaussian targets.
     Reliable single-tick proxy supervision + rollout measurement loss.
     Stochastic variance receives a proper univariate energy-score term on
@@ -120,5 +130,5 @@ def robust_loss(model,b,start,steps):
     dist=lambda a,b:(a[...,3]-b[...,3]).abs()+.5*wrap(a[...,2]-b[...,2]).abs()
     score=(.5*(dist(s1,target)+dist(s2,target))-.5*dist(s1,s2))
     score=(score*m[:,0]).sum()/m[:,0].sum().clamp_min(1)
-    loss=.15*nll+motion+.5*score
+    loss=proxy_weight*nll+motion+.5*score
     return loss,dict(loss=float(loss.detach()),proxy_nll=float(nll.detach()),motion=float(motion.detach()),projection_error=float((clip*torch.stack((m[:,0],m[:,0]&km),-1)).sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),count=int(denom),reliable_proxy_fraction=float(reliable.sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),measurement_score=float(score.detach()))

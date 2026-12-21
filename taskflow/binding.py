@@ -31,3 +31,8 @@ def anchored(x,valid,b,a):
         torch.where(fm,m['front_dv']/15,0.),nom[...,0]/5,nom[...,1]/.22,(a['lane']>=0).float(),(a['front']>=0).float(),
         torch.where(ok,(errlat.abs()-.75).clamp_min(0)/5,0.),torch.where(fm,(-gaperr-2).clamp_min(0)/40,0.)), -1)
     return feat,blo,bhi,dict(lane=a['lane'],front=a['front'],resolved=ok,front_resolved=fm,nominal=nom,lat_error=errlat.abs(),speed_error=errv.abs())
+
+
+def refresh_values(x,valid,b,a):
+    _,m=geometry(x,valid,b,bound_lane=a['lane'],bound_front=a['front'])
+    return dict(a,speed=x[...,3].clamp(0,35),lateral=torch.where(m['lane_ok'],m['lateral'].clamp(-1.5,1.5),a['lateral']),gap=torch.where(m['front_mask'],m['front_gap'].clamp(3,35),a['gap']))

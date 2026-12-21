@@ -31,11 +31,12 @@ def inverse_target(x,y,dt=DT):
     z=torch.atanh((2*(u-lo)/(hi-lo).clamp_min(1e-6)-1).clamp(-.98,.98))
     return z,u,(raw-u).abs(),vbar>=1.
 
-def step(x,u,dt=DT,substeps=4):
+def step(x,u,dt=DT,substeps=4,return_diagnostics=False):
     u=project(x,u,dt)
     p=x[...,:2]; yaw=x[...,2]; v=x[...,3]
     a0,k0=x[...,4],x[...,5]
     h=dt/substeps
+    peak_lat=(v.square()*k0).abs()
     for j in range(substeps):
         f=(j+.5)/substeps
         a=a0+(u[...,0]-a0)*f
@@ -45,4 +46,7 @@ def step(x,u,dt=DT,substeps=4):
         mid=yaw+.5*dtheta
         p=p+h*vm[...,None]*torch.stack((mid.cos(),mid.sin()),-1)
         yaw=wrap(yaw+dtheta); v=vn
-    return torch.cat((p,yaw[...,None],v[...,None],u),-1)
+        if return_diagnostics:peak_lat=torch.maximum(peak_lat,(vm.square()*k).abs())
+    y=torch.cat((p,yaw[...,None],v[...,None],u),-1)
+    if return_diagnostics:return y,dict(peak_lateral_acc=torch.maximum(peak_lat,(v.square()*u[...,1]).abs()))
+    return y

@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from .common import setup,loader,move,load_model,manifest_hash,dump
 from .model import rollout
-from .physics import wrap,AMIN,AMAX,KMAX,JMAX,KRATE
+from .physics import step,wrap,AMIN,AMAX,KMAX,JMAX,KRATE
 
 def avg(x,m,dims):
     return (x*m).sum(dims)/m.sum(dims).clamp_min(1)
@@ -106,6 +106,7 @@ def main():
             jerk=(mean[...,4]-prev[...,4]).abs()/.1
             krate=(mean[...,5]-prev[...,5]).abs()/.1
             lateral_acc=(mean[...,3].square()*mean[...,5]).abs()
+            _,physical_diag=step(prev,rr['u'],return_diagnostics=True);peak_lat=physical_diag['peak_lateral_acc']
             violation=(mean[...,3]<-1e-5)|(mean[...,4]<AMIN-1e-4)|(mean[...,4]>AMAX+1e-4)|(mean[...,5].abs()>KMAX+1e-4)|(jerk>JMAX+1e-3)|(krate>KRATE+1e-3)
             near=((b['x'][:,10,:,:2]-b['x'][:,10,0:1,:2]).norm(dim=-1)<25)
             predmask=active[:,None].expand(-1,h,-1).clone();predmask[:,:,0]=False
@@ -118,9 +119,13 @@ def main():
                     ego_replay_ade_m=float(egoerr[i]),valid_agent_ticks=int(mask[i].sum()),
                     heading_mae_rad=float(heading[i][mask[i]].mean()),jerk_abs_mean=float(jerk[i][predmask[i]].mean()),
                     lateral_acc_abs_mean=float(lateral_acc[i][predmask[i]].mean()),
+                    lateral_acc_gt3_fraction=float((lateral_acc[i][predmask[i]]>3).float().mean()),lateral_acc_gt5_fraction=float((lateral_acc[i][predmask[i]]>5).float().mean()),
+                    substep_lateral_acc_gt3_fraction=float((peak_lat[i][predmask[i]]>3).float().mean()),substep_lateral_acc_gt5_fraction=float((peak_lat[i][predmask[i]]>5).float().mean()),
                     envelope_violation_fraction=float(violation[i][predmask[i]].float().mean()))
                 if rr['binding']:
-                    bm=predmask[i]; rm=bm&resolved[i]; row.update(binding_resolved_fraction=float(resolved[i][bm].float().mean()),binding_null_fraction=float((ids[i][bm]<0).float().mean()),binding_change_fraction=float(((ids[i]!=ids[i,0])&bm).sum()/bm.sum()),front_binding_change_fraction=float(((frontids[i]!=frontids[i,0])&bm).sum()/bm.sum()),binding_lateral_error_m=float(laterr[i][rm].mean()) if rm.any() else None,nominal_accel_residual_mean=float(delta_control[i,...,0][rm].mean()) if rm.any() else None,nominal_curvature_residual_mean=float(delta_control[i,...,1][rm].mean()) if rm.any() else None)
+                    bm=predmask[i]; rm=bm&resolved[i]; front_res=torch.stack([q['front_resolved'] for q in rr['binding']],1)[i]; born=(ids[i,0]>=0)[None].expand_as(bm)&bm
+                    row.update(binding_initial_eligible_fraction=float(born.sum()/bm.sum()),binding_resolved_given_initial=float(resolved[i][born].float().mean()) if born.any() else None,front_resolved_given_bound=float(front_res[bm&(frontids[i]>=0)].float().mean()) if (bm&(frontids[i]>=0)).any() else None,nominal_accel_residual_gt90_fraction=float((delta_control[i,...,0][rm]>.54).float().mean()) if rm.any() else None,nominal_curvature_residual_gt90_fraction=float((delta_control[i,...,1][rm]>.0135).float().mean()) if rm.any() else None)
+                    row.update(binding_resolved_fraction=float(resolved[i][bm].float().mean()),binding_null_fraction=float((ids[i][bm]<0).float().mean()),binding_change_fraction=float(((ids[i]!=ids[i,0])&bm).sum()/bm.sum()),front_binding_change_fraction=float(((frontids[i]!=frontids[i,0])&bm).sum()/bm.sum()),binding_lateral_error_m=float(laterr[i][rm].mean()) if rm.any() else None,nominal_accel_residual_mean=float(delta_control[i,...,0][rm].mean()) if rm.any() else None,nominal_curvature_residual_mean=float(delta_control[i,...,1][rm].mean()) if rm.any() else None)
                 for t_idx in (5,10,20,40,80):
                     if t_idx<=h:
                         mm=mask[i,t_idx-1]

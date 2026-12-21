@@ -54,7 +54,7 @@ def paired(item,h,seed,alternative):
     for mode in range(3): # N, F, Z
         x=z0.copy();ys=[];us=[]
         for t in range(h):
-            u=decisions(x,active,0. if mode==0 else alternative,noise[t])
+            u=decisions(x,active,0. if mode==0 else (alternative if np.isscalar(alternative) else alternative[t]),noise[t])
             if mode==2:u[1:]=controls[0][t,1:]
             x=integrate(x,u);ys.append(x);us.append(u)
         outputs.append(np.stack(ys)); controls.append(np.stack(us))
