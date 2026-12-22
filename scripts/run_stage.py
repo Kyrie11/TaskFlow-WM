@@ -1,42 +1,256 @@
-"""Explicit, fail-closed launcher. Use python ... under nohup, no shell env defaults."""
-import argparse, os, sys, json, subprocess, fcntl, hashlib
+"""Fail-closed stage launcher, optionally scheduling independent jobs across GPUs."""
+import argparse
+from collections import deque
+import fcntl
+import hashlib
+import json
+import os
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[1]
-PRESETS={
- 'objective':('global relative resource exposure','robust'),
- 'v11':('v11_global v11_relative v11_map_raw v11_resource v11_raw v11_exposure v11_hybrid','robust'),
- 'exposure':('v11_resource v11_raw v11_exposure v11_hybrid v12_exposure_pair v12_exposure_temporal v12_hybrid_temporal','robust'),
- 'binding':('v11_resource v2a_refresh v2a_persistent v2b_feature_refresh v2b_feature_persistent v2b_bind_only v2b_anchor_only','robust'),
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+PILOT = ROOT / 'scripts/run_womd_pilot.sh'
+PRESETS = {
+    'objective': ('global relative resource exposure', 'robust'),
+    'v11': ('v11_global v11_relative v11_map_raw v11_resource v11_raw v11_exposure v11_hybrid', 'robust'),
+    'exposure': ('v11_resource v11_raw v11_exposure v11_hybrid v12_exposure_pair v12_exposure_temporal v12_hybrid_temporal', 'robust'),
+    'binding': ('v11_resource v2a_refresh v2a_persistent v2b_feature_refresh v2b_feature_persistent v2b_bind_only v2b_anchor_only', 'robust'),
 }
+
+
+def write_json(path, obj):
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(json.dumps(obj, indent=2) + '\n')
+    tmp.replace(path)
+
+
+def stop_groups(processes):
+    """Terminate whole worker groups, including shell and DataLoader children."""
+    for proc in processes:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 5
+    for proc in processes:
+        try:
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    for proc in processes:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def run_phase(env, phase):
+    proc = subprocess.Popen(['bash', str(PILOT)], env=dict(env, RUN_PHASE=phase),
+                            start_new_session=True)
+    try:
+        rc = proc.wait()
+        if rc:
+            raise subprocess.CalledProcessError(rc, ['bash', str(PILOT), phase])
+    except BaseException:
+        stop_groups([proc])
+        raise
+
+
+def gpu_env(env, gpu):
+    # One visible physical GPU per child; torch's 'cuda' is local cuda:0.
+    return dict(env, CUDA_VISIBLE_DEVICES=gpu, DEVICE='cuda')
+
+
+def run_parallel(env, base, seeds, modes, gpus, limit):
+    jobs = [dict(seed=seed, mode=mode, status='queued')
+            for seed in seeds for mode in modes]
+    pending = deque(jobs)
+    active = {}  # Popen -> (job, gpu)
+    counts = dict.fromkeys(gpus, 0)
+    report = base / 'parallel_status.json'
+
+    def save():
+        write_json(report, {'gpus': gpus, 'jobs_per_gpu': limit, 'jobs': jobs})
+
+    save()
+    try:
+        while pending or active:
+            for gpu in gpus:
+                while pending and counts[gpu] < limit:
+                    job = pending.popleft()
+                    dst = base / f"seed_{job['seed']}" / job['mode']
+                    dst.mkdir(parents=True, exist_ok=True)
+                    log = dst / 'worker.log'
+                    job.update(gpu=gpu, log=str(log.relative_to(base)))
+                    child = dict(gpu_env(env, gpu), RUN_PHASE='models',
+                                 SEEDS=str(job['seed']), MODES=job['mode'])
+                    try:
+                        with log.open('a', buffering=1) as f:
+                            f.write(f"\n=== Launch seed={job['seed']} mode={job['mode']} GPU={gpu} ===\n")
+                            proc = subprocess.Popen(['bash', str(PILOT)], env=child,
+                                                    stdout=f, stderr=subprocess.STDOUT,
+                                                    start_new_session=True)
+                    except OSError as exc:
+                        job.update(status='failed', error=str(exc))
+                        save()
+                        continue
+                    active[proc] = (job, gpu)
+                    counts[gpu] += 1
+                    job.update(status='running', pid=proc.pid)
+                    print(f"[START] GPU {gpu} ({counts[gpu]}/{limit}) seed={job['seed']} "
+                          f"{job['mode']} pid={proc.pid} log={log}", flush=True)
+                    save()
+            for proc, (job, gpu) in list(active.items()):
+                rc = proc.poll()
+                if rc is None:
+                    continue
+                del active[proc]
+                counts[gpu] -= 1
+                job.update(status='complete' if rc == 0 else 'failed', returncode=rc)
+                if rc:
+                    stop_groups([proc])
+                print(f"[{'DONE' if rc == 0 else 'FAILED'}] GPU {gpu} seed={job['seed']} "
+                      f"{job['mode']} rc={rc}", flush=True)
+                save()
+            if active:
+                time.sleep(0.5)
+    except BaseException:
+        stop_groups(list(active))
+        for job, _ in active.values():
+            job['status'] = 'cancelled'
+        for job in pending:
+            job['status'] = 'cancelled'
+        save()
+        raise
+    failed = [f"seed_{j['seed']}/{j['mode']} ({j.get('log', '')})"
+              for j in jobs if j['status'] != 'complete']
+    if failed:
+        raise RuntimeError('Worker failures; see worker.log: ' + ', '.join(failed))
+
+
+def expected_outputs(base, seeds, modes, splits):
+    expected = []
+    for seed in seeds:
+        for mode in modes:
+            d = base / f'seed_{seed}' / mode
+            expected.extend([d/'train/best.pt', d/'train/latest.pt', d/'train/history.jsonl',
+                             d/'reactive_toy/metrics.json', d/'reactive_toy/scenes.csv'])
+            for s in ('test_id', 'test_ood'):
+                if splits.get(s):
+                    expected.extend([d/s/'metrics.json', d/s/'scenes.csv'])
+    missing = [str(x) for x in expected if not x.is_file()]
+    if missing:
+        raise RuntimeError(f'Missing outputs: {missing}')
+    return expected
+
+
 def main():
- p=argparse.ArgumentParser();p.add_argument('--stage',choices=PRESETS,required=True);p.add_argument('--data',required=True);p.add_argument('--base',required=True);p.add_argument('--modes');p.add_argument('--objective',choices=['legacy','robust','measurement']);p.add_argument('--device',default='cuda');p.add_argument('--seeds',default='17');p.add_argument('--epochs',type=int,default=12);p.add_argument('--batch',type=int,default=8);p.add_argument('--workers',type=int,default=4);p.add_argument('--horizon',type=int,default=10);p.add_argument('--eval-horizon',type=int,default=20);p.add_argument('--samples',type=int,default=4);p.add_argument('--toy-scenes',type=int,default=64);p.add_argument('--max-scenes',type=int,default=0);p.add_argument('--reuse-complete',action='store_true');a=p.parse_args()
- os.chdir(ROOT);sys.path.insert(0,str(ROOT));from taskflow.features import MODES
- data=Path(a.data).resolve();base=Path(a.base).resolve(); manifest=data/'manifest.json'
- if not manifest.is_file():p.error(f'Missing {manifest}')
- modes=(a.modes or PRESETS[a.stage][0]).split();seeds=[int(s) for s in a.seeds.split()];obj=a.objective or PRESETS[a.stage][1]
- if not modes or not seeds or set(modes)-set(MODES) or len(set(modes))!=len(modes):p.error('Invalid modes/seeds')
- if base==data or data in base.parents or base in data.parents:p.error('Data and run directories must be separate')
- base.mkdir(parents=True,exist_ok=True)
- with (base/'.run.lock').open('a') as lock:
-  fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-  cfg=dict(stage=a.stage,data=str(data),base=str(base),modes=modes,seeds=seeds,objective=obj,device=a.device,epochs=a.epochs,batch=a.batch,workers=a.workers,horizon=a.horizon,eval_horizon=a.eval_horizon,samples=a.samples,toy_scenes=a.toy_scenes,max_scenes=a.max_scenes,manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),code_sha256=hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*(ROOT/'taskflow').glob('*.py'),ROOT/'scripts/run_womd_pilot.sh',Path(__file__).resolve()]))).hexdigest())
-  plan=base/'launch_config.json'
-  if plan.exists():
-   if not a.reuse_complete or json.loads(plan.read_text())!=cfg:p.error('Existing run: use fresh --base or exact --reuse-complete')
-  elif any(base.glob('seed_*')):p.error('Untracked existing checkpoints: use fresh --base')
-  plan.write_text(json.dumps(cfg,indent=2));print(json.dumps(cfg,indent=2),flush=True)
-  env=os.environ.copy();env.update(DATA=str(data),BASE=str(base),MODES=' '.join(modes),SEEDS=' '.join(map(str,seeds)),OBJECTIVE=obj,DEVICE=a.device,EPOCHS=str(a.epochs),BATCH=str(a.batch),WORKERS=str(a.workers),HORIZON=str(a.horizon),EVAL_HORIZON=str(a.eval_horizon),SAMPLES=str(a.samples),TOY_SCENES=str(a.toy_scenes),MAX_SCENES=str(a.max_scenes),RUN_OBS='0',RANDOM_ANCHOR='0',STRICT_RUN='1')
-  status=base/'launch_status.json';status.write_text(json.dumps({'status':'running'}))
-  try:
-   subprocess.run(['bash',str(ROOT/'scripts/run_womd_pilot.sh')],env=env,check=True)
-   splits=json.loads(manifest.read_text())['splits'];expected=[]
-   for seed in seeds:
-    for mode in modes:
-     d=base/f'seed_{seed}'/mode;expected.extend([d/'train/best.pt',d/'train/latest.pt',d/'train/history.jsonl',d/'reactive_toy/metrics.json'])
-     expected.extend(d/s/'metrics.json' for s in ('test_id','test_ood') if splits.get(s))
-   missing=[str(x) for x in expected if not x.is_file()]
-   if missing:raise RuntimeError(f'Missing outputs: {missing}')
-  except BaseException as e:
-   status.write_text(json.dumps({'status':'failed','error':str(e)}));raise
-  status.write_text(json.dumps({'status':'complete','expected_files':len(expected)}))
-if __name__=='__main__':main()
+    p = argparse.ArgumentParser()
+    p.add_argument('--stage', choices=PRESETS, required=True)
+    p.add_argument('--data', required=True)
+    p.add_argument('--base', required=True)
+    p.add_argument('--modes')
+    p.add_argument('--objective', choices=['legacy', 'robust', 'measurement'])
+    p.add_argument('--device', default='cuda')
+    p.add_argument('--seeds', default='17')
+    p.add_argument('--epochs', type=int, default=12)
+    p.add_argument('--batch', type=int, default=8)
+    p.add_argument('--workers', type=int, default=4)
+    p.add_argument('--horizon', type=int, default=10)
+    p.add_argument('--eval-horizon', type=int, default=20)
+    p.add_argument('--samples', type=int, default=4)
+    p.add_argument('--toy-scenes', type=int, default=64)
+    p.add_argument('--max-scenes', type=int, default=0)
+    p.add_argument('--reuse-complete', action='store_true')
+    p.add_argument('--gpus', nargs='+', help='Enable parallel jobs on these CUDA_VISIBLE_DEVICES IDs, e.g. 0 1')
+    p.add_argument('--jobs-per-gpu', type=int, default=4, help='Maximum concurrent model pipelines per GPU (default: 4)')
+    a = p.parse_args()
+    if a.samples < 2:
+        p.error('--samples must be at least 2 for factual evaluation')
+    if a.jobs_per_gpu < 1:
+        p.error('--jobs-per-gpu must be positive')
+    if a.gpus:
+        if a.device != 'cuda':
+            p.error('--gpus requires --device cuda (default)')
+        if len(set(a.gpus)) != len(a.gpus) or any(not re.fullmatch(r'(0|[1-9][0-9]*|(?:GPU|MIG)-[A-Za-z0-9/-]+)', g) for g in a.gpus):
+            p.error('--gpus requires distinct CUDA device IDs or GPU/MIG UUIDs')
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+        if visible is not None and not set(a.gpus).issubset({g.strip() for g in visible.split(',')}):
+            p.error('--gpus must be a subset of the existing CUDA_VISIBLE_DEVICES mask; use its actual IDs, not remapped indices')
+    os.chdir(ROOT)
+    sys.path.insert(0, str(ROOT))
+    from taskflow.features import MODES
+    data = Path(a.data).resolve()
+    base = Path(a.base).resolve()
+    manifest = data/'manifest.json'
+    if not manifest.is_file():
+        p.error(f'Missing {manifest}')
+    modes = (a.modes or PRESETS[a.stage][0]).split()
+    seeds = [int(s) for s in a.seeds.split()]
+    obj = a.objective or PRESETS[a.stage][1]
+    if not modes or not seeds or set(modes)-set(MODES) or len(set(modes)) != len(modes) or len(set(seeds)) != len(seeds):
+        p.error('Invalid modes/seeds')
+    if base == data or data in base.parents or base in data.parents:
+        p.error('Data and run directories must be separate')
+    base.mkdir(parents=True, exist_ok=True)
+    with (base/'.run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        cfg = dict(stage=a.stage, data=str(data), base=str(base), modes=modes, seeds=seeds,
+                   objective=obj, device=a.device, epochs=a.epochs, batch=a.batch, workers=a.workers,
+                   horizon=a.horizon, eval_horizon=a.eval_horizon, samples=a.samples,
+                   toy_scenes=a.toy_scenes, max_scenes=a.max_scenes, gpus=a.gpus,
+                   jobs_per_gpu=a.jobs_per_gpu if a.gpus else None,
+                   manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                   code_sha256=hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*(ROOT/'taskflow').glob('*.py'), PILOT, Path(__file__).resolve()]))).hexdigest())
+        plan = base/'launch_config.json'
+        if plan.exists():
+            if not a.reuse_complete or json.loads(plan.read_text()) != cfg:
+                p.error('Existing run: use fresh --base or exact --reuse-complete')
+        elif any(base.glob('seed_*')):
+            p.error('Untracked existing checkpoints: use fresh --base')
+        write_json(plan, cfg)
+        print(json.dumps(cfg, indent=2), flush=True)
+        env = os.environ.copy()
+        env.update(DATA=str(data), BASE=str(base), MODES=' '.join(modes), SEEDS=' '.join(map(str, seeds)),
+                   OBJECTIVE=obj, DEVICE=a.device, EPOCHS=str(a.epochs), BATCH=str(a.batch),
+                   WORKERS=str(a.workers), HORIZON=str(a.horizon), EVAL_HORIZON=str(a.eval_horizon),
+                   SAMPLES=str(a.samples), TOY_SCENES=str(a.toy_scenes), MAX_SCENES=str(a.max_scenes),
+                   RUN_OBS='0', RANDOM_ANCHOR='0', STRICT_RUN='1', PYTHON_BIN=sys.executable)
+        status = base/'launch_status.json'
+        write_json(status, {'status': 'running'})
+        def interrupted(signum, frame):
+            raise SystemExit(128 + signum)
+        old_handler = signal.signal(signal.SIGTERM, interrupted)
+        try:
+            splits = json.loads(manifest.read_text())['splits']
+            if a.gpus:
+                if 'CUDA_VISIBLE_DEVICES' not in env:
+                    env.setdefault('CUDA_DEVICE_ORDER', 'PCI_BUS_ID')
+                env.setdefault('OMP_NUM_THREADS', '1')
+                env.setdefault('MKL_NUM_THREADS', '1')
+                print('[PREPARE] Shared audit and toy data', flush=True)
+                run_phase(gpu_env(env, a.gpus[0]), 'prepare')
+                print('[PARALLEL] Independent train/evaluation pipelines', flush=True)
+                run_parallel(env, base, seeds, modes, a.gpus, a.jobs_per_gpu)
+                expected_outputs(base, seeds, modes, splits)
+                print('[COMPARE] All workers finished; paired comparisons', flush=True)
+                run_phase(gpu_env(env, a.gpus[0]), 'compare')
+            else:
+                run_phase(env, 'all')
+            expected = expected_outputs(base, seeds, modes, splits)
+        except BaseException as e:
+            write_json(status, {'status': 'failed', 'error': str(e) or type(e).__name__})
+            raise
+        finally:
+            signal.signal(signal.SIGTERM, old_handler)
+        write_json(status, {'status': 'complete', 'expected_files': len(expected)})
+        print(f'Completed: {base}', flush=True)
+
+
+if __name__ == '__main__':
+    main()
