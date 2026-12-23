@@ -1,0 +1,11 @@
+{
+  "n": 1200,
+  "rank": 1,
+  "eigenvalues": [
+    6.242174525647587e-05,
+    0.0487076343116228
+  ],
+  "supported_estimate": 0.3541483513320749,
+  "truth": 0.36,
+  "weak_direction": null
+}

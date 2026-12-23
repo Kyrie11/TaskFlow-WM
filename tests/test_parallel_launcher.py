@@ -37,6 +37,10 @@ if [[ "$MODES" == "$FAIL_MODE" ]]; then exit 9; fi
                 self.assertIn(f"gpu={job['gpu']} mode={job['mode']} seed=17", log)
             return jobs
 
+    def test_five_per_gpu_queue(self):
+        jobs = self.run_mock(['m'+str(i) for i in range(12)], limit=5)
+        self.assertEqual([j['gpu'] for j in jobs[:10]],['0']*5+['1']*5)
+        self.assertTrue(all(j['status']=='complete' and j['elapsed_s']>0 for j in jobs))
     def test_binding_4_plus_3(self):
         modes = launcher.PRESETS['binding'][0].split()
         jobs = self.run_mock(modes)
@@ -50,6 +54,12 @@ if [[ "$MODES" == "$FAIL_MODE" ]]; then exit 9; fi
 
 
     def test_full_parallel_phases_and_output_check(self):
+        self.mock_phases(False)
+
+    def test_full_matched_phases_and_fixed_seed(self):
+        self.mock_phases(True)
+
+    def mock_phases(self,matched):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data, base = root/'data', root/'run'
@@ -66,6 +76,11 @@ models)
   test -f "$BASE/toy/manifest.json"
   d="$BASE/seed_$SEEDS/$MODES"
   mkdir -p "$d/train" "$d/test_id" "$d/test_ood" "$d/reactive_toy"
+  if [[ "$RUN_MATCHED" == 1 ]]; then
+    [[ "$EVAL_SEED" == 17 ]]
+    mkdir -p "$d/matched/shape_contrast"
+    touch "$d/matched/shape_contrast/metrics.json" "$d/matched/shape_contrast/scenes.csv"
+  fi
   touch "$d/train/best.pt" "$d/train/latest.pt" "$d/train/history.jsonl"
   for s in test_id test_ood reactive_toy; do touch "$d/$s/metrics.json" "$d/$s/scenes.csv"; done;;
 compare)
@@ -75,6 +90,7 @@ compare)
 esac
 ''')
             args = ['run_stage.py', '--stage', 'binding', '--data', str(data), '--base', str(base), '--gpus', '0', '1']
+            if matched:args+=['--matched','--eval-seed','17']
             old_cwd = os.getcwd()
             try:
                 with patch.object(launcher, 'PILOT', pilot), patch.object(sys, 'argv', args), patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': '0,1'}):
@@ -82,7 +98,7 @@ esac
             finally:
                 os.chdir(old_cwd)
             self.assertEqual((base/'phases.txt').read_text().splitlines(), ['prepare','compare'])
-            self.assertEqual(json.loads((base/'launch_status.json').read_text()), {'status':'complete','expected_files':63})
+            self.assertEqual(json.loads((base/'launch_status.json').read_text()), {'status':'complete','expected_files':77 if matched else 63})
 
 if __name__ == '__main__':
     unittest.main()

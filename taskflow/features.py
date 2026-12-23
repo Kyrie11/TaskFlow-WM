@@ -2,7 +2,7 @@
 import torch
 from .physics import step
 
-MODES=('global','relative','map_raw','resource','raw','exposure','hybrid')
+from .modes import LEGACY_MODES, V11_MODES, V12_MODES, V13_MODES, V2A_MODES, V2B_MODES, V2C_MODES, MODES
 DIM=48
 
 def dot(x,y):return (x*y).sum(-1)
@@ -144,12 +144,6 @@ def features(x,valid,b,mode,return_parts=False):
     out=torch.cat(slots[mode],-1).clamp(-5,5)*valid[...,None]
     return (out,meta) if return_parts else out
 
-LEGACY_MODES=MODES
-V11_MODES=tuple('v11_'+m for m in LEGACY_MODES)
-V2A_MODES=('v2a_persistent','v2a_refresh')
-V12_MODES=('v12_exposure_pair','v12_exposure_temporal','v12_hybrid_temporal')
-V2B_MODES=('v2b_feature_refresh','v2b_feature_persistent','v2b_bind_only','v2b_anchor_only')
-MODES=LEGACY_MODES+V11_MODES+V2A_MODES+V12_MODES+V2B_MODES
 legacy_features=features
 
 def features(x,valid,b,mode,return_parts=False):
@@ -160,7 +154,13 @@ def features(x,valid,b,mode,return_parts=False):
     if mode.startswith('v12_'):
         from .exposure_v12 import features as exposure_features
         return exposure_features(x,valid,b,mode)
-    if mode.startswith(('v2a_','v2b_')):
+    if mode=='v13_velocity_init':
+        from .features_v11 import context
+        return context(x,valid,b,'v11_resource')
+    if mode.startswith('v13_'):
+        from .exposure_v13 import features as feature_probe
+        return feature_probe(x,valid,b,mode)
+    if mode.startswith(('v2a_','v2b_','v2c_')):
         from .features_v11 import context
         return context(x,valid,b,'v11_resource')
     return legacy_features(x,valid,b,mode,return_parts)

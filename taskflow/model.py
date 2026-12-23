@@ -6,12 +6,15 @@ from .physics import decode,inverse_target,step,wrap,bounds
 class WorldModel(nn.Module):
     def __init__(self,mode='relative',hidden=96):
         super().__init__(); self.mode=mode;self.hidden=hidden
-        self.updated=mode.startswith(('v11_','v12_','v2a_','v2b_')); self.task=mode.startswith(('v2a_','v2b_')); self.task_bounds= self.task and not mode.startswith('v2b_feature_')
+        self.updated=mode.startswith(('v11_','v12_','v13_','v2a_','v2b_','v2c_')); self.task=mode.startswith(('v2a_','v2b_','v2c_')); self.task_bounds= self.task and not mode.startswith(('v2b_feature_','v2c_feature_'))
         self.hist=nn.Sequential(nn.Linear(11,hidden),nn.SiLU(),nn.Linear(hidden,hidden))
         self.gru=nn.GRUCell(hidden,hidden)
         self.context=nn.Sequential(nn.Linear(DIM+hidden,hidden),nn.SiLU(),nn.LayerNorm(hidden))
         self.attn=nn.MultiheadAttention(hidden,4,batch_first=True)
         self.head=nn.Sequential(nn.Linear(hidden*2,hidden),nn.SiLU(),nn.Linear(hidden,4))
+        # Four extra coefficients, shared between recipients. Zero init
+        # preserves the initial model and the RNG stream for matched seeds.
+        if mode=='v13_residual':self.raw_R=nn.Parameter(torch.zeros(2,2))
     def update(self,x,mask,b,h):
         ego=torch.zeros_like(mask,dtype=x.dtype);ego[:,0]=1
         pos=x[...,:2]; yaw=x[...,2:3]
@@ -37,10 +40,21 @@ class WorldModel(nn.Module):
         z=self.context(torch.cat((h,f),-1))
         a,_=self.attn(z,z,z,key_padding_mask=~mask,need_weights=False)
         out=self.head(torch.cat((z,a),-1))
-        return out[...,:2],out[...,2:].clamp(-3,1),h
+        mu=out[...,:2]
+        if self.mode=='v13_residual':
+            applied=x[:,0,4:6]/x.new_tensor([5.,.22])
+            # Last slot is public V11 role-or-near gate, with ego cleared.
+            mu=mu+f[...,-1:]*(applied@self.raw_R.T)[:,None,:]
+        return mu,out[...,2:].clamp(-3,1),h
 
 def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_ego=False,task_anchor=None,nominal_only=False):
     x=b['x'][:,start]; mask=b['valid'][:,start]; h=model.init(b,start)
+    if model.mode=='v13_velocity_init':
+        # Keep observations and the ego fixed. Only change non-ego initial
+        # v/a/k, with a past-only trailing regression on contiguous history.
+        from .control_probe import causal_state
+        filtered=causal_state(b['x'][:,max(0,start-4):start+1],b['valid'][:,max(0,start-4):start+1])
+        x=torch.cat((x[:,:1],filtered[:,1:]),dim=1)
     if not mask[:,0].all():raise ValueError('Ego must be valid at rollout start')
     ys=[]; us=[]; mus=[]; logs=[]; xs=[]; los=[]; his=[]; bind=[]
     anchor=None
@@ -51,9 +65,9 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
         xs.append(x)
         if model.task:
             if model.mode in ('v2a_refresh','v2b_feature_refresh'):anchor=birth(x,mask,b)
-            elif model.mode in ('v2b_bind_only','v2b_anchor_only'):
+            elif model.mode in ('v2b_bind_only','v2b_anchor_only','v2c_feature_bind_only','v2c_feature_anchor_only'):
                 fresh=birth(x,mask,b)
-                if model.mode=='v2b_bind_only':
+                if model.mode in ('v2b_bind_only','v2c_feature_bind_only'):
                     # Refresh numeric anchors in the geometry of the fixed IDs.
                     from .binding import refresh_values
                     anchor=refresh_values(x,mask,b,anchor)
@@ -82,6 +96,11 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
     return dict(x=torch.stack(ys,1),u=torch.stack(us,1),mu=torch.stack(mus,1),log=torch.stack(logs,1),pre=torch.stack(xs,1),lo=torch.stack(los,1),hi=torch.stack(his,1),binding=bind)
 
 def train_loss(model,b,start,steps,objective="auto"):
+    if model.mode=='v13_velocity_init' and objective=='auto':objective='measurement'
+    if model.mode=='v13_velocity_init' and objective!='measurement':
+        raise ValueError('Use measurement objective for filtered initial state')
+    if model.mode=='v13_residual' and objective=='legacy':
+        raise ValueError("Use robust or measurement for the residual diagnostic")
     if objective=="measurement":return robust_loss(model,b,start,steps,proxy_weight=0.)
     if objective=="robust" or (objective=="auto" and model.updated):return robust_loss(model,b,start,steps)
     r=rollout(model,b,start,steps)
@@ -114,7 +133,7 @@ def robust_loss(model,b,start,steps,proxy_weight=.15):
     """
     r=rollout(model,b,start,steps); y=b['x'][:,start+1:start+steps+1];x=b['x'][:,start:start+steps]
     m=b['valid'][:,start,None]&b['valid'][:,start+1:start+steps+1]&b['valid'][:,start:start+steps];m=m.clone();m[:,:,0]=False
-    denom=m.sum().clamp_min(1);_,u,clip,km=inverse_target(x[:,0],y[:,0]);lo=r['lo'][:,0];hi=r['hi'][:,0]
+    denom=m.sum().clamp_min(1);_,u,clip,km=inverse_target(r['pre'][:,0],y[:,0]);lo=r['lo'][:,0];hi=r['hi'][:,0]
     # Original inverse residual, plus residual caused by the task controller's smaller control support.
     feasible=(u>lo+1e-4)&(u<hi-1e-4)&(hi-lo>1e-5)
     reliable=torch.stack((m[:,0],m[:,0]&km),-1)&(clip<x.new_tensor([.25,.005]))&feasible
@@ -125,10 +144,11 @@ def robust_loss(model,b,start,steps,proxy_weight=.15):
     motion=((torch.nn.functional.smooth_l1_loss(e,torch.zeros_like(e),reduction='none')+.3*v+.2*ang)*m).sum()/denom
     # Two samples, independent noises; only measured first transition, including stopped agents.
     def sample():
-        q=mu+log.exp()*torch.randn_like(mu);return step(x[:,0],lo+(hi-lo)*(.5+.5*q.tanh()))
+        q=mu+log.exp()*torch.randn_like(mu);return step(r['pre'][:,0],lo+(hi-lo)*(.5+.5*q.tanh()))
     s1,s2=sample(),sample();target=y[:,0]
     dist=lambda a,b:(a[...,3]-b[...,3]).abs()+.5*wrap(a[...,2]-b[...,2]).abs()
     score=(.5*(dist(s1,target)+dist(s2,target))-.5*dist(s1,s2))
     score=(score*m[:,0]).sum()/m[:,0].sum().clamp_min(1)
     loss=proxy_weight*nll+motion+.5*score
+    if model.mode=='v13_residual':loss=loss+.01*model.raw_R.square().sum()
     return loss,dict(loss=float(loss.detach()),proxy_nll=float(nll.detach()),motion=float(motion.detach()),projection_error=float((clip*torch.stack((m[:,0],m[:,0]&km),-1)).sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),count=int(denom),reliable_proxy_fraction=float(reliable.sum()/torch.stack((m[:,0],m[:,0]&km),-1).sum().clamp_min(1)),measurement_score=float(score.detach()))

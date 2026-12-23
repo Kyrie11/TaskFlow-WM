@@ -1,0 +1,66 @@
+{
+  "warning": "Controlled toy only. Paired linear regressions on known branch contrasts, not online WM or task truth.",
+  "M2": {
+    "max_prefix_error": 0.0,
+    "end_velocity_difference": -2.2970778031425
+  },
+  "physics": {
+    "max_xy_error_m": 0.0002749060188397984,
+    "max_signed_slack_error": 1.7763568394002505e-15,
+    "fixed_core_violation_sign_errors": 0,
+    "cases": 1000
+  },
+  "M3": {
+    "n": 64,
+    "max_endpoint_delta": [
+      5.7220458984375e-06,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "all_agent_path": 0.019007617607712746,
+    "first_follower_path": 0.05517898127436638,
+    "first_follower_peak_mean": 0.15558220446109772,
+    "n_first_peak_gt_01": 50,
+    "null_lane_control_max": 0.0
+  },
+  "first_follower_shape_mae": {
+    "zero": 0.0551789827644825,
+    "raw": 0.11731213217060302,
+    "exposure": 0.03740789876887882,
+    "concat": 0.0357274142941877,
+    "multi": 0.0249679353028188,
+    "multi_raw": 0.02495672606325282,
+    "history": 0.024443102124416284,
+    "history_raw": 0.02493748169430789
+  },
+  "paired_ci": {
+    "history_raw-history": [
+      0.0004943795698916024,
+      0.0004086632104664135,
+      0.0005699379045243533
+    ],
+    "multi_raw-multi": [
+      -1.1209239565980369e-05,
+      -1.3589013819666868e-05,
+      -8.389452108994821e-06
+    ],
+    "history-multi": [
+      -0.0005248331784025149,
+      -0.0008441444709848814,
+      -0.00023754507866503575
+    ],
+    "multi-exposure": [
+      -0.01243996346606002,
+      -0.015806666264916506,
+      -0.008670776636960744
+    ],
+    "concat-exposure": [
+      -0.0016804844746911218,
+      -0.0037625387411651793,
+      0.0006514790251203492
+    ]
+  }
+}

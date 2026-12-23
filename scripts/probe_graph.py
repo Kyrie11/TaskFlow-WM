@@ -1,0 +1,64 @@
+"""Evaluate retrieval on raw WOMD training data without touching held-out validation.
+No gradient updates. Compare within fixed full-map tracks and fixed clock."""
+import sys,json,random,argparse
+from pathlib import Path
+from collections import Counter,defaultdict
+import numpy as np
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from taskflow.geometry_v13 import Registry
+
+def examine(s,item,c,export):
+    from taskflow.prepare import rotate
+    idx=np.where(item['valid'][10])[0]
+    ego=s.tracks[s.sdc_track_index].states[10];origin=np.array([ego.center_x,ego.center_y])
+    x=item['x'][10,idx].astype(float);x[:,:2]=rotate(x[:,:2],-ego.heading)+origin;x[:,2]+=ego.heading
+    reg=Registry.scenario(s)
+    starts=[reg.starts(row) for row in x]
+    by_kind={k:[reg.expand(a[:top],depth=depth) for a in starts] for k,top,depth in [('current',1,0),('successor',1,4),('broad',3,4)]}
+    crop=item['conflict_lane_ids'][item['conflict_mask']];cp=item['conflicts'][item['conflict_mask']]
+    c.update(scenes=1,agents=len(x)-1,missing_lane=sum(not z for z in starts[1:]))
+    for i in range(1,len(x)):
+        candidates={k:reg.candidates(q[0],q[i]) for k,q in by_kind.items()}
+        for k,q in candidates.items():c[k+'_agents']+=int(bool(q));c[k+'_hits']+=len(q)
+        q=candidates['broad'];c['broad_moving_agents']+=int(bool(q) and x[i,3]>1 and x[0,3]>1)
+        retained=[];keys=[]
+        for key,h in q.items():
+            pt=rotate(h['point']-origin,ego.heading)
+            found=((crop==key[:2]).all(1)&(np.linalg.norm(cp-pt,axis=1)<2)).any()
+            c['reference_hits']+=1;c['reference_retained']+=int(found);retained.append(bool(found))
+            keys.append(dict(id=key,ego_path=h['ego_path'],agent_path=h['actor_path'],in_crop=bool(found)))
+        c['reference_agents_with_any_retained']+=int(any(retained))
+        if export is not None:
+            export.write(json.dumps(dict(scenario_id=s.scenario_id,track=int(item['ids'][idx[i]]),top_lane_ids=[j for j,_ in starts[i]],ranked=keys))+'\n')
+    reg.intersections.cache_clear()
+
+def main():
+    p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--out',required=True)
+    p.add_argument('--records',type=int,default=500);p.add_argument('--seed',type=int,default=17);p.add_argument('--export',action='store_true')
+    a=p.parse_args();assert a.records>0
+    from taskflow.prepare import records,convert
+    from taskflow.data import split_for
+    from waymo_open_dataset.protos import scenario_pb2
+    paths=sorted(str(f) for f in Path(a.root).rglob('*') if f.is_file() and ('tfrecord' in f.name or '.record' in f.name) and ('training' in f.name or 'training' in f.parts) and 'training_20s' not in str(f) and 'interactive' not in str(f))
+    if not paths:raise ValueError('training TFRecords missing')
+    random.Random(a.seed).shuffle(paths);out=Path(a.out);out.mkdir(parents=True,exist_ok=False)
+    table=defaultdict(Counter);seen=set();n=0;skip=Counter()
+    export=(out/'local_candidates.ndjson').open('x') if a.export else None
+    try:
+        for path in paths:
+            for raw in records(path):
+                if n>=a.records:break
+                n+=1;s=scenario_pb2.Scenario();s.ParseFromString(raw)
+                if s.scenario_id in seen:skip['duplicate']+=1;continue
+                seen.add(s.scenario_id);item,why=convert(s,32,512,64,'agent')
+                if why:skip[why]+=1;continue
+                group=split_for(s.scenario_id,'training',str(item['layout']),'junction') or 'withheld_junction_diagnostic_only'
+                examine(s,item,table[group],export)
+                if n%50==0:print(n,dict(table),flush=True)
+            if n>=a.records:break
+    finally:
+        if export:export.close()
+    if not table:raise RuntimeError('No eligible scenarios')
+    result=dict(raw=n,seed=a.seed,ignored=skip,groups=table,warning='Centerline retrieval sensitivity. Broad reference is not truth. No role, lane or crossing accuracy inferred.')
+    (out/'graph.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
+if __name__=='__main__':main()

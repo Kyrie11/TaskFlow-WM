@@ -1,7 +1,6 @@
 """Independent 1D car-following toy truth. Not a WOMD benchmark."""
 import argparse
 import numpy as np
-from .data import Writer
 
 def integrate(x,u,dt=.1):
     y=x.copy(); a=.5*(x[:,4]+u[:,0]); v=np.maximum(x[:,3]+a*dt,0)
@@ -62,6 +61,7 @@ def paired(item,h,seed,alternative):
     return np.stack(outputs),ego
 
 def main():
+    from .data import Writer
     p=argparse.ArgumentParser();p.add_argument('--out',required=True);p.add_argument('--train',type=int,default=128)
     p.add_argument('--val',type=int,default=32);p.add_argument('--test',type=int,default=64);p.add_argument('--seed',type=int,default=17)
     a=p.parse_args();w=Writer(a.out,32)

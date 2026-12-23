@@ -102,7 +102,7 @@ def main():
             off=avg((dist>4).float(),mask,(1,2));egoerr=(mean[:,:,0,:2]-y[:,:,0,:2]).norm(dim=-1).mean(1)
             vdiff=(mean[...,3]-y[...,3]).abs()
             heading=wrap(mean[...,2]-y[...,2]).abs()
-            prev=torch.cat((b['x'][:,10:11],mean[:,:-1]),1)
+            prev=rr['pre']
             jerk=(mean[...,4]-prev[...,4]).abs()/.1
             krate=(mean[...,5]-prev[...,5]).abs()/.1
             lateral_acc=(mean[...,3].square()*mean[...,5]).abs()
@@ -110,6 +110,12 @@ def main():
             violation=(mean[...,3]<-1e-5)|(mean[...,4]<AMIN-1e-4)|(mean[...,4]>AMAX+1e-4)|(mean[...,5].abs()>KMAX+1e-4)|(jerk>JMAX+1e-3)|(krate>KRATE+1e-3)
             near=((b['x'][:,10,:,:2]-b['x'][:,10,0:1,:2]).norm(dim=-1)<25)
             predmask=active[:,None].expand(-1,h,-1).clone();predmask[:,:,0]=False
+            # Fixed pre-action actor-heading frame, not a road tangent when
+            # the car is misaligned. Use identical raw groups across variants.
+            normal=torch.stack((-hh[...,1],hh[...,0]),-1)
+            xy=mean[...,:2]-y[...,:2]
+            long_err=(xy*hh[:,None]).sum(-1).abs()
+            lat_err=(xy*normal[:,None]).sum(-1).abs()
             for i in range(B):
                 if not mask[i].any():continue
                 row=dict(sid=b['sid'][i],layout=b['layout'][i],near_ego=bool(((b['x'][i,10,:,:2]-b['x'][i,10,0,:2]).norm(dim=-1)[1:]<25).logical_and(active[i,1:]).any()),
@@ -122,6 +128,13 @@ def main():
                     lateral_acc_gt3_fraction=float((lateral_acc[i][predmask[i]]>3).float().mean()),lateral_acc_gt5_fraction=float((lateral_acc[i][predmask[i]]>5).float().mean()),
                     substep_lateral_acc_gt3_fraction=float((peak_lat[i][predmask[i]]>3).float().mean()),substep_lateral_acc_gt5_fraction=float((peak_lat[i][predmask[i]]>5).float().mean()),
                     envelope_violation_fraction=float(violation[i][predmask[i]].float().mean()))
+                row.update(actor_frame_long_mae_m=float(long_err[i][mask[i]].mean()),
+                           actor_frame_lat_mae_m=float(lat_err[i][mask[i]].mean()))
+                for label,group in [('moving',init[i,:,3]>=1),('slow',init[i,:,3]<1)]:
+                    gm=mask[i]&group[None]
+                    row[label+'_ade_m']=float(err[i][gm].mean()) if gm.any() else None
+                    row[label+'_velocity_mae']=float(vdiff[i][gm].mean()) if gm.any() else None
+                    row[label+'_valid_ticks']=int(gm.sum())
                 if rr['binding']:
                     bm=predmask[i]; rm=bm&resolved[i]; front_res=torch.stack([q['front_resolved'] for q in rr['binding']],1)[i]; born=(ids[i,0]>=0)[None].expand_as(bm)&bm
                     row.update(binding_initial_eligible_fraction=float(born.sum()/bm.sum()),binding_resolved_given_initial=float(resolved[i][born].float().mean()) if born.any() else None,front_resolved_given_bound=float(front_res[bm&(frontids[i]>=0)].float().mean()) if (bm&(frontids[i]>=0)).any() else None,nominal_accel_residual_gt90_fraction=float((delta_control[i,...,0][rm]>.54).float().mean()) if rm.any() else None,nominal_curvature_residual_gt90_fraction=float((delta_control[i,...,1][rm]>.0135).float().mean()) if rm.any() else None)

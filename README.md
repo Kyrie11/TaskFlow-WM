@@ -1,3 +1,7 @@
+# TaskFlow-WM V1.3 / V2c 前置诊断
+
+请先看 [下一轮实验操作单](docs/RUN_NEXT.md)、[第三轮验收](docs/TaskFlow-WM-review.md) 和 [选型记录](decisions.csv)。新实现保留旧模式。以下为旧版说明，实验状态和并发安排以新操作单为准。
+
 # TaskFlow-WM — V0/V1 research pilot (0.1.0)
 
 本仓库只实现论文 v0.3 约定的 V0、V1 及 resource-relative response pilot。**不实现 V2–V4 的任务后验、持续任务 core、动态 goal set、事件切换、reset、ELBO、支持子空间迁移或 planner。** 这些仍是下一阶段研究设计，而非本版本已实现的创新。参见 [设计与接口](docs/DESIGN.md)、[备选与下一阶段](docs/ROADMAP.md)。

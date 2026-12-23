@@ -2,7 +2,6 @@
 import argparse, collections, glob, json, random, struct
 from pathlib import Path
 import numpy as np
-from .data import Writer, split_for
 
 def records(path):
     # TFRecord framing: uint64 length, masked CRC32C length, payload, CRC.
@@ -116,6 +115,7 @@ def convert(s,n=32,m=256,k=32,map_policy="legacy"):
     return dict(x=x,valid=valid,size=size,ids=ids,sid=np.array(s.scenario_id),layout=np.array(layout),**geom),None
 
 def main():
+    from .data import Writer, split_for
     p=argparse.ArgumentParser()
     p.add_argument('--root',required=True);p.add_argument('--out',required=True)
     p.add_argument('--max-train-records',type=int,default=0);p.add_argument('--max-validation-records',type=int,default=0)

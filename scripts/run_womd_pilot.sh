@@ -70,25 +70,30 @@ CHECK
       echo "Existing checkpoint $DST/train/best.pt (not retraining; use a fresh BASE for changed config)"
     fi
     for SPLIT in $SPLITS; do
-      "$PYTHON_BIN" -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$BATCH" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
+      "$PYTHON_BIN" -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$BATCH" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
     done
-    "$PYTHON_BIN" -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "$SEED" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --max-scenes "$TOY_SCENES"
+    "$PYTHON_BIN" -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --max-scenes "$TOY_SCENES"
+    if [[ "${RUN_MATCHED:-0}" == 1 ]]; then
+      "$PYTHON_BIN" -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/matched" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon 20 --samples "$SAMPLES" --max-scenes "$TOY_SCENES" --matched
+    fi
   done
   fi
   if [[ "$RUN_PHASE" == all || "$RUN_PHASE" == compare ]]; then
-  for SPLIT in $SPLITS reactive_toy; do
+  EXTRA_SPLITS=""; if [[ "${RUN_MATCHED:-0}" == 1 ]]; then EXTRA_SPLITS="matched/shape_contrast"; fi
+  for SPLIT in $SPLITS reactive_toy $EXTRA_SPLITS; do
     if [[ -f "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" ]]; then
       for MODE in $MODES; do
         [[ "$MODE" == relative ]] && continue
-        "$PYTHON_BIN" -m taskflow.compare --baseline "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$MODE/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${MODE}_vs_relative_${SPLIT}.json"
+        "$PYTHON_BIN" -m taskflow.compare --baseline "$BASE/seed_$SEED/relative/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$MODE/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${MODE}_vs_relative_${SPLIT//\//_}.json"
       done
     fi
   done
-  for SPLIT in $SPLITS reactive_toy; do
-    for PAIR in map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid raw:exposure v11_relative:v11_resource v11_global:v11_resource v11_map_raw:v11_resource v11_resource:v11_raw v11_resource:v11_exposure v11_raw:v11_exposure v11_raw:v11_hybrid v11_exposure:v11_hybrid v11_resource:v2a_persistent v11_resource:v2a_refresh v2a_refresh:v2a_persistent v11_exposure:v12_exposure_pair v12_exposure_pair:v12_exposure_temporal v12_exposure_temporal:v12_hybrid_temporal v11_resource:v2b_feature_refresh v2b_feature_refresh:v2b_feature_persistent v2b_feature_persistent:v2a_persistent v2a_refresh:v2b_bind_only v2a_refresh:v2b_anchor_only v2b_bind_only:v2a_persistent v2b_anchor_only:v2a_persistent; do
+  EXTRA_SPLITS=""; if [[ "${RUN_MATCHED:-0}" == 1 ]]; then EXTRA_SPLITS="matched/shape_contrast"; fi
+  for SPLIT in $SPLITS reactive_toy $EXTRA_SPLITS; do
+    for PAIR in v11_resource:v13_velocity_init v11_resource:v13_ego_only v11_resource:v13_no_self v11_exposure:v13_no_self v13_mask:v13_generic v13_mask:v13_typed v13_generic:v13_no_self v13_typed:v13_no_self v13_no_self:v13_residual v2b_feature_refresh:v2c_feature_bind_only v2b_feature_refresh:v2c_feature_anchor_only v2c_feature_anchor_only:v2b_feature_persistent v2c_feature_bind_only:v2b_feature_persistent map_raw:resource resource:raw resource:exposure raw:hybrid exposure:hybrid raw:exposure v11_relative:v11_resource v11_global:v11_resource v11_map_raw:v11_resource v11_resource:v11_raw v11_resource:v11_exposure v11_raw:v11_exposure v11_raw:v11_hybrid v11_exposure:v11_hybrid v11_resource:v2a_persistent v11_resource:v2a_refresh v2a_refresh:v2a_persistent v11_exposure:v12_exposure_pair v12_exposure_pair:v12_exposure_temporal v12_exposure_temporal:v12_hybrid_temporal v11_resource:v2b_feature_refresh v2b_feature_refresh:v2b_feature_persistent v2b_feature_persistent:v2a_persistent v2a_refresh:v2b_bind_only v2a_refresh:v2b_anchor_only v2b_bind_only:v2a_persistent v2b_anchor_only:v2a_persistent; do
       A="${PAIR%:*}"; B="${PAIR#*:}"
       if [[ -f "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" && -f "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" ]]; then
-        "$PYTHON_BIN" -m taskflow.compare --baseline "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${B}_vs_${A}_${SPLIT}.json"
+        "$PYTHON_BIN" -m taskflow.compare --baseline "$BASE/seed_$SEED/$A/$SPLIT/scenes.csv" --candidate "$BASE/seed_$SEED/$B/$SPLIT/scenes.csv" --out "$BASE/seed_$SEED/paired/${B}_vs_${A}_${SPLIT//\//_}.json"
       fi
     done
   done

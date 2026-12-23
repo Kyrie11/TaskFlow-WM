@@ -15,6 +15,10 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PILOT = ROOT / 'scripts/run_womd_pilot.sh'
 PRESETS = {
+    'control': ('v11_resource v13_velocity_init','measurement'),
+    'mechanism': ('v11_resource v11_exposure v13_ego_only v13_no_self v13_mask v13_generic v13_typed', 'robust'),
+    'free_binding': ('v11_resource v2b_feature_refresh v2b_feature_persistent v2c_feature_bind_only v2c_feature_anchor_only', 'robust'),
+    'residual': ('v13_no_self v13_residual', 'robust'),
     'objective': ('global relative resource exposure', 'robust'),
     'v11': ('v11_global v11_relative v11_map_raw v11_resource v11_raw v11_exposure v11_hybrid', 'robust'),
     'exposure': ('v11_resource v11_raw v11_exposure v11_hybrid v12_exposure_pair v12_exposure_temporal v12_hybrid_temporal', 'robust'),
@@ -101,7 +105,7 @@ def run_parallel(env, base, seeds, modes, gpus, limit):
                         continue
                     active[proc] = (job, gpu)
                     counts[gpu] += 1
-                    job.update(status='running', pid=proc.pid)
+                    job.update(status='running', pid=proc.pid,start_s=time.time())
                     print(f"[START] GPU {gpu} ({counts[gpu]}/{limit}) seed={job['seed']} "
                           f"{job['mode']} pid={proc.pid} log={log}", flush=True)
                     save()
@@ -111,7 +115,7 @@ def run_parallel(env, base, seeds, modes, gpus, limit):
                     continue
                 del active[proc]
                 counts[gpu] -= 1
-                job.update(status='complete' if rc == 0 else 'failed', returncode=rc)
+                job.update(status='complete' if rc == 0 else 'failed', returncode=rc,elapsed_s=time.time()-job['start_s'])
                 if rc:
                     stop_groups([proc])
                 print(f"[{'DONE' if rc == 0 else 'FAILED'}] GPU {gpu} seed={job['seed']} "
@@ -166,10 +170,13 @@ def main():
     p.add_argument('--samples', type=int, default=4)
     p.add_argument('--toy-scenes', type=int, default=64)
     p.add_argument('--max-scenes', type=int, default=0)
+    p.add_argument('--eval-seed',type=int,help='Fix shared evaluation noise across training seeds')
+    p.add_argument('--matched',action='store_true',help='Also run realized endpoint shape control')
     p.add_argument('--reuse-complete', action='store_true')
     p.add_argument('--gpus', nargs='+', help='Enable parallel jobs on these CUDA_VISIBLE_DEVICES IDs, e.g. 0 1')
     p.add_argument('--jobs-per-gpu', type=int, default=4, help='Maximum concurrent model pipelines per GPU (default: 4)')
     a = p.parse_args()
+    if a.matched and a.eval_horizon!=20:p.error('Matched profiles require 20 ticks')
     if a.samples < 2:
         p.error('--samples must be at least 2 for factual evaluation')
     if a.jobs_per_gpu < 1:
@@ -184,7 +191,7 @@ def main():
             p.error('--gpus must be a subset of the existing CUDA_VISIBLE_DEVICES mask; use its actual IDs, not remapped indices')
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
-    from taskflow.features import MODES
+    from taskflow.modes import MODES
     data = Path(a.data).resolve()
     base = Path(a.base).resolve()
     manifest = data/'manifest.json'
@@ -195,6 +202,8 @@ def main():
     obj = a.objective or PRESETS[a.stage][1]
     if not modes or not seeds or set(modes)-set(MODES) or len(set(modes)) != len(modes) or len(set(seeds)) != len(seeds):
         p.error('Invalid modes/seeds')
+    if 'v13_velocity_init' in modes and obj!='measurement':p.error('Use --objective measurement for velocity initialization comparisons')
+    if 'v13_residual' in modes and obj=='legacy':p.error('Use robust or measurement for residual')
     if base == data or data in base.parents or base in data.parents:
         p.error('Data and run directories must be separate')
     base.mkdir(parents=True, exist_ok=True)
@@ -207,6 +216,7 @@ def main():
                    jobs_per_gpu=a.jobs_per_gpu if a.gpus else None,
                    manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
                    code_sha256=hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*(ROOT/'taskflow').glob('*.py'), PILOT, Path(__file__).resolve()]))).hexdigest())
+        cfg.update(matched=a.matched,eval_seed=a.eval_seed)
         plan = base/'launch_config.json'
         if plan.exists():
             if not a.reuse_complete or json.loads(plan.read_text()) != cfg:
@@ -220,7 +230,8 @@ def main():
                    OBJECTIVE=obj, DEVICE=a.device, EPOCHS=str(a.epochs), BATCH=str(a.batch),
                    WORKERS=str(a.workers), HORIZON=str(a.horizon), EVAL_HORIZON=str(a.eval_horizon),
                    SAMPLES=str(a.samples), TOY_SCENES=str(a.toy_scenes), MAX_SCENES=str(a.max_scenes),
-                   RUN_OBS='0', RANDOM_ANCHOR='0', STRICT_RUN='1', PYTHON_BIN=sys.executable)
+                   RUN_OBS='0', RUN_MATCHED='1' if a.matched else '0', RANDOM_ANCHOR='0', STRICT_RUN='1', PYTHON_BIN=sys.executable)
+        env['EVAL_SEED']='' if a.eval_seed is None else str(a.eval_seed)
         status = base/'launch_status.json'
         write_json(status, {'status': 'running'})
         def interrupted(signum, frame):
@@ -243,6 +254,10 @@ def main():
             else:
                 run_phase(env, 'all')
             expected = expected_outputs(base, seeds, modes, splits)
+            if a.matched:
+                extra=[base/f'seed_{seed}'/mo/'matched'/'shape_contrast'/f for seed in seeds for mo in modes for f in ('metrics.json','scenes.csv')]
+                if not all(p.is_file() for p in extra):raise RuntimeError('Missing matched outputs')
+                expected.extend(extra)
         except BaseException as e:
             write_json(status, {'status': 'failed', 'error': str(e) or type(e).__name__})
             raise
