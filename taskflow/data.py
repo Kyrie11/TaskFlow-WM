@@ -45,6 +45,10 @@ class Scenes(Dataset):
         for i,s in enumerate(self.manifest['splits'].get(split,[])):
             self.paths.append(self.root/s['path'])
             self.index.extend((i,j) for j in range(s['n']))
+        # V11 training has 31 shards. Avoid repeated mmap open/close on
+        # uniformly shuffled indices. Bound by worker descriptor budget.
+        import os
+        self.capacity=max(1,int(os.environ.get('TFWM_MMAP_SHARDS','32')))
         self.cache={}
         if not self.index:raise ValueError(f'Empty/missing split {split}')
     def __len__(self):return len(self.index)
@@ -52,7 +56,7 @@ class Scenes(Dataset):
         p,j=self.index[i]
         if p not in self.cache:
             # bounded per-worker mmap LRU, no pickle
-            if len(self.cache)>=12:self.cache.pop(next(iter(self.cache)))
+            if len(self.cache)>=self.capacity:self.cache.pop(next(iter(self.cache)))
             self.cache[p]={f.stem:np.load(f,mmap_mode='r',allow_pickle=False) for f in self.paths[p].glob('*.npy')}
-        d=self.cache[p]
+        d=self.cache.pop(p);self.cache[p]=d
         return {k:str(v[j]) if k in ('sid','layout') else np.array(v[j],copy=True) for k,v in d.items()}

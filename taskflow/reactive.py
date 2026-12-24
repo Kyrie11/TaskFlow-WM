@@ -14,41 +14,49 @@ def main():
     p.add_argument('--device',default='auto');p.add_argument('--seed',type=int,default=17);p.add_argument('--horizon',type=int,default=20)
     p.add_argument('--matched',action='store_true',help='Matched endpoint pair only, 20 ticks')
     p.add_argument('--profile-suite',action='store_true',help='Add gradual and pulse acceleration; realized exposure need not match');p.add_argument('--max-scenes',type=int,default=64);p.add_argument('--samples',type=int,default=4)
-    a=p.parse_args();assert 1<=a.horizon<=80 and a.samples>=1
+    p.add_argument('--scene-batch',type=int,default=0,help='zero uses serial N/F/Z reference')
+    p.add_argument('--ablate',choices=['native','no_exp','broadcast','local','front','reverse','permuted','refresh','bind','anchor','persistent'],default='native')
+    a=p.parse_args();assert a.scene_batch>=0
+    assert 1<=a.horizon<=80 and a.samples>=1
     if a.matched and (a.horizon!=20 or a.profile_suite):
         p.error('Use --matched alone at --horizon 20')
     dev=setup(a.seed,a.device);m,c=load_model(a.ckpt,dev);ds=Scenes(a.toy_data,'test_id')
+    if a.ablate!='native':
+        if a.ablate in ('refresh','bind','anchor','persistent'):
+            allowed={'refresh':'v2b_feature_refresh','bind':'v2c_feature_bind_only','anchor':'v2c_feature_anchor_only','persistent':'v2b_feature_persistent'}
+            if m.mode not in allowed.values():raise ValueError('Only open-range V2b/c checkpoints')
+            m.mode=allowed[a.ablate]
+        else:
+            if m.mode not in ('v11_exposure','v13_no_self'):raise ValueError('Only v11_exposure/v13_no_self for delivery probes')
+            if a.ablate=='no_exp':m.mode='v11_resource'
+            else:m.delivery_override=a.ablate
     if ds.manifest['dataset']!='synthetic-toy':raise ValueError('Use independent toy dataset only')
     out=Path(a.out);out.mkdir(parents=True,exist_ok=True);rows=[];shape_rows=[]
     g=torch.Generator(device=dev).manual_seed(a.seed)
+    profiles=[('-2',-2.),('+2',2.)]
+    if a.profile_suite:
+        pulse=np.zeros(a.horizon);pulse[:max(1,a.horizon//2)]=2.
+        profiles += [('gradual',1.),('pulse',pulse),('gradual_brake',-1.),('pulse_brake',-pulse)]
+    if a.matched:
+        from .profile_v13 import matched_pair,check_pair
+        profiles=list(zip(('pulse_A','pulse_B'),matched_pair()))
+    from .fast_eval import batches,serial
+    iterator=batches if a.scene_batch else serial
     with torch.no_grad():
-        for i in range(min(len(ds),a.max_scenes)):
-            item=ds[i];b=move({k:torch.from_numpy(v)[None] if isinstance(v,np.ndarray) else [v] for k,v in item.items()},dev)
+        for item,examples in iterator(m,ds,a,dev,g,profiles):
             active=item['valid'][10].copy();active[0]=False
-            # Only followers on ego lane are targeted; other agents included in all-agent error.
             target=active&(item['x'][10,:,0]<item['x'][10,0,0])&(abs(item['x'][10,:,1]-item['x'][10,0,1])<1)
-            profiles=[('-2',-2.),('+2',2.)]
-            if a.profile_suite:
-                pulse=np.zeros(a.horizon);pulse[:max(1,a.horizon//2)]=2.
-                profiles += [('gradual',1.),('pulse',pulse),('gradual_brake',-1.),('pulse_brake',-pulse)]
-            if a.matched:
-                from .profile_v13 import matched_pair,check_pair
-                profiles=list(zip(('pulse_A','pulse_B'),matched_pair()))
-            profile_cache={};shared_noise=[torch.randn((1,a.horizon,len(active),2),device=dev,generator=g) for _ in range(a.samples)] if (a.profile_suite or a.matched) else None
-            for label,alt in profiles:
-                truth,ego=paired(item,a.horizon,a.seed+1000+i,alt)
-                eu=torch.from_numpy(ego).to(dev)
-                preds=[]
-                for s in range(a.samples):
-                    noise=shared_noise[s] if shared_noise is not None else torch.randn((1,a.horizon,len(active),2),device=dev,generator=g)
-                    N=rollout(m,b,10,a.horizon,noise=noise,ego_actions=eu[0:1])
-                    F=rollout(m,b,10,a.horizon,noise=noise,ego_actions=eu[1:2])
-                    Z=rollout(m,b,10,a.horizon,noise=noise,ego_actions=eu[1:2],freeze=N['u'])
-                    preds.append(torch.stack((N['x'][0],F['x'][0],Z['x'][0])).cpu().numpy())
-                pred=np.mean(preds,axis=0)
+            profile_cache={}
+            for label,truth,pred in examples:
                 if a.profile_suite or a.matched:profile_cache[label]=(truth,pred)
                 row=dict(sid=f"{item['sid']}:{label}",layout='corridor',near_ego=True)
                 R=truth[1]-truth[2];Rp=pred[1]-pred[2];rv=R[...,3];pv=Rp[...,3]
+                if len(active)==8 and active[1:5].all() and not active[5:].any():
+                    for j,key in enumerate(('first','second','leader','parallel'),1):
+                        row[key+'_path_mae']=float(abs(pv[:,j]-rv[:,j]).mean())
+                        row[key+'_abs']=float(abs(pv[:,j]).mean())
+                        row[key+'_truth_abs']=float(abs(rv[:,j]).mean())
+                    row['affected_path_zero']=float(abs(rv[:,active&(abs(rv).max(0)>.1)]).mean()) if (active&(abs(rv).max(0)>.1)).any() else None
                 # State contrasts across the entire trajectory, not just endpoint gap.
                 row['response_path_velocity_mae']=float(abs(pv[:,active]-rv[:,active]).mean())
                 row['response_path_position_mae']=float(np.linalg.norm(Rp[:,active,:2]-R[:,active,:2],axis=-1).mean())
@@ -103,11 +111,14 @@ def main():
                         if abs(p1[1,-1,0]-p0[1,-1,0]).max()>1e-4:raise RuntimeError('WM ego endpoints unmatched')
                     shape_rows.append(dict(sid=f"{item['sid']}:{label}",layout='corridor',near_ego=True,ego_endpoint_speed_difference=float(t1[1,-1,0,3]-t0[1,-1,0,3]),ego_endpoint_position_difference=float(t1[1,-1,0,0]-t0[1,-1,0,0]),truth_response_shape_velocity_abs=float(abs(rt[:,active,3]).mean()),pred_response_shape_velocity_abs=float(abs(rp[:,active,3]).mean()),response_shape_velocity_mae=float(abs(rp[:,active,3]-rt[:,active,3]).mean()),response_shape_accel_mae=float(abs(rp[:,active,4]-rt[:,active,4]).mean())))
                     if a.matched:
+                        if len(active)==8 and active[1:5].all() and not active[5:].any():
+                            for j,key in enumerate(('first','second','leader','parallel'),1):
+                                shape_rows[-1][key+'_shape_error']=float(abs(rp[:,j,3]-rt[:,j,3]).mean())
                         shape_rows[-1].update(ego_max_terminal_abs=float(diff.max()),first_follower_shape_mae=float(abs(rp[:,1,3]-rt[:,1,3]).mean()),first_follower_zero_mae=float(abs(rt[:,1,3]).mean()),parallel_shape_false_abs=float(abs(rp[:,4,3]).mean()) if len(active)>4 and active[4] else None)
     if a.profile_suite or a.matched:
         for label,_ in profiles:
-            dest=out/'profiles'/label;dest.mkdir(parents=True,exist_ok=True);summarize([r for r in rows if r['sid'].endswith(':'+label)],dest,dict(mode=m.mode,config=vars(a),profile=label))
-        dest=out/'shape_contrast';dest.mkdir(parents=True,exist_ok=True);summarize(shape_rows,dest,dict(mode=m.mode,config=vars(a),warning='Realized matched endpoints, shared noise, toy only.' if a.matched else 'Gradual vs pulse are not guaranteed matched realized endpoints; inspect endpoint differences. Shared noise across profiles.'))
-    summarize(rows,out,dict(mode=m.mode,config=vars(a),warning='toy model transfer only, not real driver counterfactual identification'))
+            dest=out/'profiles'/label;dest.mkdir(parents=True,exist_ok=True);summarize([r for r in rows if r['sid'].endswith(':'+label)],dest,dict(mode=m.mode,trained_mode=c["mode"],config=vars(a),profile=label))
+        dest=out/'shape_contrast';dest.mkdir(parents=True,exist_ok=True);summarize(shape_rows,dest,dict(mode=m.mode,trained_mode=c["mode"],config=vars(a),warning='Realized matched endpoints, shared noise, toy only.' if a.matched else 'Gradual vs pulse are not guaranteed matched realized endpoints; inspect endpoint differences. Shared noise across profiles.'))
+    summarize(rows,out,dict(mode=m.mode,trained_mode=c["mode"],config=vars(a),warning='toy model transfer only, not real driver counterfactual identification'))
     print(out/'metrics.json')
 if __name__=='__main__':main()

@@ -1,0 +1,58 @@
+{
+  "direct": {
+    "n": 200,
+    "positive": true,
+    "current": 1.0,
+    "successor": 1.0,
+    "broad": 1.0,
+    "distance": 1.0
+  },
+  "one_exit": {
+    "n": 200,
+    "positive": true,
+    "current": 0.0,
+    "successor": 1.0,
+    "broad": 1.0,
+    "distance": 1.0
+  },
+  "fork": {
+    "n": 200,
+    "positive": true,
+    "current": 0.0,
+    "successor": 0.0,
+    "broad": 1.0,
+    "distance": 1.0
+  },
+  "bridge": {
+    "n": 200,
+    "positive": false,
+    "current": 0.0,
+    "successor": 0.0,
+    "broad": 0.0,
+    "distance": 0.0
+  },
+  "shallow": {
+    "n": 200,
+    "positive": true,
+    "current": 0.0,
+    "successor": 0.0,
+    "broad": 0.0,
+    "distance": 0.0
+  },
+  "missing_exit": {
+    "n": 200,
+    "positive": true,
+    "current": 0.0,
+    "successor": 0.0,
+    "broad": 0.0,
+    "distance": 0.0
+  },
+  "five_exits": {
+    "n": 200,
+    "positive": true,
+    "current": 0.0,
+    "successor": 0.0,
+    "broad": 0.0,
+    "distance": 1.0
+  }
+}

@@ -37,6 +37,11 @@ if [[ "$MODES" == "$FAIL_MODE" ]]; then exit 9; fi
                 self.assertIn(f"gpu={job['gpu']} mode={job['mode']} seed=17", log)
             return jobs
 
+    def test_balanced_v14(self):
+        with patch.dict(os.environ,{'TFWM_BALANCE':'1'}):
+            jobs=self.run_mock(['m0','m1','m2','m3'],limit=4)
+        self.assertEqual([j['gpu'] for j in jobs],['0','1','0','1'])
+
     def test_five_per_gpu_queue(self):
         jobs = self.run_mock(['m'+str(i) for i in range(12)], limit=5)
         self.assertEqual([j['gpu'] for j in jobs[:10]],['0']*5+['1']*5)

@@ -1,0 +1,20 @@
+[
+  {
+    "mode": "v11_exposure",
+    "matched": false,
+    "serial": 10.927616981999904,
+    "batched": 0.32874982999999247,
+    "ratio": 33.23991675372168,
+    "max_abs": 7.62939453125e-06,
+    "velocity_max_abs": 1.9073486328125e-06
+  },
+  {
+    "mode": "v2b_feature_persistent",
+    "matched": true,
+    "serial": 13.354898907000006,
+    "batched": 0.4212137319999556,
+    "ratio": 31.705753854675883,
+    "max_abs": 7.62939453125e-06,
+    "velocity_max_abs": 1.9073486328125e-06
+  }
+]

@@ -15,6 +15,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 PILOT = ROOT / 'scripts/run_womd_pilot.sh'
 PRESETS = {
+    'lag': ('v14_context v14_front_linear v14_front_lag3 v14_front_avg v14_front_mix','measurement'),
+    'components': ('v11_resource v14_va v14_k v13_velocity_init v14_slow_mask v14_smooth','measurement'),
+    'recipient': ('v13_velocity_init v14_broadcast v14_local v14_front v14_permuted','measurement'),
+    'structure': ('v13_velocity_init v2d_nominal v2d_geometry v2d_refresh v2d_speed v2d_persistent','measurement'),
+    'surface': ('v14_surface_off v14_shared v14_context v14_linear v14_quadratic v14_front_linear','measurement'),
     'control': ('v11_resource v13_velocity_init','measurement'),
     'mechanism': ('v11_resource v11_exposure v13_ego_only v13_no_self v13_mask v13_generic v13_typed', 'robust'),
     'free_binding': ('v11_resource v2b_feature_refresh v2b_feature_persistent v2c_feature_bind_only v2c_feature_anchor_only', 'robust'),
@@ -84,8 +89,11 @@ def run_parallel(env, base, seeds, modes, gpus, limit):
     save()
     try:
         while pending or active:
-            for gpu in gpus:
-                while pending and counts[gpu] < limit:
+            for _ in range(limit*len(gpus)):
+                if not pending or min(counts.values())>=limit:break
+                gpu=(min(gpus,key=lambda dev:counts[dev]) if env.get('TFWM_BALANCE')=='1'
+                     else next(dev for dev in gpus if counts[dev]<limit))
+                if counts[gpu] < limit:
                     job = pending.popleft()
                     dst = base / f"seed_{job['seed']}" / job['mode']
                     dst.mkdir(parents=True, exist_ok=True)
@@ -170,12 +178,16 @@ def main():
     p.add_argument('--samples', type=int, default=4)
     p.add_argument('--toy-scenes', type=int, default=64)
     p.add_argument('--max-scenes', type=int, default=0)
+    p.add_argument('--eval-batch',type=int,default=0)
+    p.add_argument('--scene-batch',type=int,default=0)
+    p.add_argument('--batch-samples',action='store_true')
     p.add_argument('--eval-seed',type=int,help='Fix shared evaluation noise across training seeds')
     p.add_argument('--matched',action='store_true',help='Also run realized endpoint shape control')
     p.add_argument('--reuse-complete', action='store_true')
     p.add_argument('--gpus', nargs='+', help='Enable parallel jobs on these CUDA_VISIBLE_DEVICES IDs, e.g. 0 1')
     p.add_argument('--jobs-per-gpu', type=int, default=4, help='Maximum concurrent model pipelines per GPU (default: 4)')
     a = p.parse_args()
+    if min(a.batch,a.epochs,a.horizon,a.eval_horizon,a.toy_scenes)<1 or min(a.eval_batch,a.scene_batch)<0:p.error('Invalid batch, horizon or epochs')
     if a.matched and a.eval_horizon!=20:p.error('Matched profiles require 20 ticks')
     if a.samples < 2:
         p.error('--samples must be at least 2 for factual evaluation')
@@ -202,7 +214,7 @@ def main():
     obj = a.objective or PRESETS[a.stage][1]
     if not modes or not seeds or set(modes)-set(MODES) or len(set(modes)) != len(modes) or len(set(seeds)) != len(seeds):
         p.error('Invalid modes/seeds')
-    if 'v13_velocity_init' in modes and obj!='measurement':p.error('Use --objective measurement for velocity initialization comparisons')
+    if any(m=='v13_velocity_init' or m.startswith(('v14_','v2d_')) for m in modes) and obj!='measurement':p.error('Use --objective measurement for velocity initialization comparisons')
     if 'v13_residual' in modes and obj=='legacy':p.error('Use robust or measurement for residual')
     if base == data or data in base.parents or base in data.parents:
         p.error('Data and run directories must be separate')
@@ -216,7 +228,8 @@ def main():
                    jobs_per_gpu=a.jobs_per_gpu if a.gpus else None,
                    manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest(),
                    code_sha256=hashlib.sha256(b''.join(f.read_bytes() for f in sorted([*(ROOT/'taskflow').glob('*.py'), PILOT, Path(__file__).resolve()]))).hexdigest())
-        cfg.update(matched=a.matched,eval_seed=a.eval_seed)
+        cfg.update(matched=a.matched,eval_seed=a.eval_seed,eval_batch=a.eval_batch or a.batch,
+                   scene_batch=a.scene_batch,batch_samples=a.batch_samples,mmap_shards=os.environ.get('TFWM_MMAP_SHARDS','32'))
         plan = base/'launch_config.json'
         if plan.exists():
             if not a.reuse_complete or json.loads(plan.read_text()) != cfg:
@@ -231,6 +244,9 @@ def main():
                    WORKERS=str(a.workers), HORIZON=str(a.horizon), EVAL_HORIZON=str(a.eval_horizon),
                    SAMPLES=str(a.samples), TOY_SCENES=str(a.toy_scenes), MAX_SCENES=str(a.max_scenes),
                    RUN_OBS='0', RUN_MATCHED='1' if a.matched else '0', RANDOM_ANCHOR='0', STRICT_RUN='1', PYTHON_BIN=sys.executable)
+        env.update(EVAL_BATCH=str(a.eval_batch or a.batch),SCENE_BATCH=str(a.scene_batch),BATCH_SAMPLES=str(int(a.batch_samples)))
+        env['TFWM_BALANCE']='1' if a.stage in ('components','recipient','structure','surface','lag') else '0'
+        env['TFWM_V14_AUDIT']='1' if a.stage in ('recipient','surface') else '0'
         env['EVAL_SEED']='' if a.eval_seed is None else str(a.eval_seed)
         status = base/'launch_status.json'
         write_json(status, {'status': 'running'})

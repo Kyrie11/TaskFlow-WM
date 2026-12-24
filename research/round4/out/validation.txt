@@ -1,0 +1,17 @@
+TaskFlow-WM V14 + V2d / 第四轮本地复核
+Python 3.12.16, torch 2.6.0+cpu, numpy 2.3.5, pandas 2.2.3
+CPU only. No real WOMD raw records, server checkpoints, or access to the A30 server.
+unittest discover -s tests -v
+Ran 45 tests in 16.210s
+OK, no skips. Includes mock TFRecord, clock and delay buffer, old and new model gradients, data and pipeline tests.
+Python compilation and shell syntax checks passed, including command blocks in RUN_NEXT_V14.md.
+Original vs final model regression (research/round4/legacy_parity.py)
+23 selected legacy modes. 3 synthetic scenes, hidden=32, H=6 for rollout and H=4 for loss and gradient. Max abs difference = 1.862645149230957e-09.
+Synthetic CPU study, 14 modes x 3 seeds = 42 trained models. Early non-Ego change max abs = 0.0.
+These 42 runs were generated during development. Subsequent metric transfer optimizations checked on the two smoke datasets below.
+Small CPU stage test (3 modes, 3 epochs, 5 toy scenes, 2 samples, seed 17, ID only)
+v13_velocity_init, v2d_persistent, v14_front_mix
+{"status": "complete", "expected_files": 27}
+report14.py and collect_results.py passed. Two small factual CSV comparisons byte-identical on CPU (front_linear before/after metric staging and v2d_persistent serial/batched).
+recheck14.sh random checkpoints, 11 ablations, standard and matched paths. Execution and ZIP integrity only. Not a result for the user's trained networks.
+See audit.json, batch_parity.json, map_cases.json and timing files for scope.

@@ -55,6 +55,7 @@ def main():
     p.add_argument('--device',default='auto');p.add_argument('--batch-size',type=int,default=8);p.add_argument('--workers',type=int,default=2)
     p.add_argument('--horizon',type=int,default=20);p.add_argument('--samples',type=int,default=4);p.add_argument('--seed',type=int,default=17)
     p.add_argument('--max-scenes',type=int,default=0);p.add_argument('--logged-ego',action='store_true')
+    p.add_argument('--batch-samples',action='store_true')
     a=p.parse_args();assert 1<=a.horizon<=80 and a.samples>=2
     device=setup(a.seed,a.device);m,c=load_model(a.ckpt,device)
     digest=manifest_hash(a.data)
@@ -71,7 +72,12 @@ def main():
             rr=rollout(m,b,10,h,replay_ego=a.logged_ego);mean=rr['x']
             if device.type=='cuda':torch.cuda.synchronize()
             lat.append(1000*(time.perf_counter()-t)/B)
-            samples=torch.stack([rollout(m,b,10,h,noise=torch.randn((B,h,N,2),device=device,generator=rng),replay_ego=a.logged_ego)['x'] for _ in range(a.samples)])
+            if a.batch_samples:
+                from .fast_eval import sample_batch
+                nz=torch.stack([torch.randn((B,h,N,2),device=device,generator=rng) for _ in range(a.samples)])
+                samples=sample_batch(m,b,h,nz,a.logged_ego)
+            else:
+                samples=torch.stack([rollout(m,b,10,h,noise=torch.randn((B,h,N,2),device=device,generator=rng),replay_ego=a.logged_ego)['x'] for _ in range(a.samples)])
             err=(mean[...,:2]-y[...,:2]).norm(dim=-1)
             ade=avg(err,mask,(1,2));fde=avg(err[:,-1],mask[:,-1],1)
             es1=(samples[...,:2]-y[None,...,:2]).norm(dim=-1).mean(0)
@@ -116,12 +122,29 @@ def main():
             xy=mean[...,:2]-y[...,:2]
             long_err=(xy*hh[:,None]).sum(-1).abs()
             lat_err=(xy*normal[:,None]).sum(-1).abs()
+            if rr['binding']:
+                front_all=torch.stack([q['front_resolved'] for q in rr['binding']],1)
+            has_lane=b['lane_mask'].any(1)
+            nearby=(near[:,1:] & active[:,1:]).any(1)
+            if a.batch_samples:
+                # Stage compact summary tensors on the host. Avoid per-car
+                # boolean indexing and dozens of scalar synchronizations on CUDA.
+                ade,fde,joint,energy,collision,goldcol,matched_collision,cvade,goldoff,off,egoerr=(
+                    torch.stack((ade,fde,joint,energy,collision,goldcol,matched_collision,cvade,goldoff,off,egoerr)).cpu())
+                err,vdiff,heading,jerk,lateral_acc,peak_lat,long_err,lat_err=(
+                    torch.stack((err,vdiff,heading,jerk,lateral_acc,peak_lat,long_err,lat_err)).cpu())
+                mask,predmask,violation=torch.stack((mask,predmask,violation)).cpu()
+                near,init,has_lane,nearby=near.cpu(),init.cpu(),has_lane.cpu(),nearby.cpu()
+                if rr['binding']:
+                    resolved,front_all=torch.stack((resolved,front_all)).cpu()
+                    ids,frontids=torch.stack((ids,frontids)).cpu()
+                    laterr,delta_control=laterr.cpu(),delta_control.cpu()
             for i in range(B):
                 if not mask[i].any():continue
-                row=dict(sid=b['sid'][i],layout=b['layout'][i],near_ego=bool(((b['x'][i,10,:,:2]-b['x'][i,10,0,:2]).norm(dim=-1)[1:]<25).logical_and(active[i,1:]).any()),
+                row=dict(sid=b['sid'][i],layout=b['layout'][i],near_ego=bool(nearby[i]),
                     ade_m=float(ade[i]),fde_m=float(fde[i]) if mask[i,-1].any() else None,
                     min_joint_ade_m=float(joint[i]),energy_m=float(energy[i]),collision_tick_fraction=float(collision[i]),
-                    logged_collision_tick_fraction=float(goldcol[i]),matched_collision_tick_fraction=float(matched_collision[i]),cv_ade_m=float(cvade[i]),logged_lane_dist_gt4_fraction=float(goldoff[i]) if b['lane_mask'][i].any() else None,lane_dist_gt4_fraction=float(off[i]) if b['lane_mask'][i].any() else None,
+                    logged_collision_tick_fraction=float(goldcol[i]),matched_collision_tick_fraction=float(matched_collision[i]),cv_ade_m=float(cvade[i]),logged_lane_dist_gt4_fraction=float(goldoff[i]) if has_lane[i] else None,lane_dist_gt4_fraction=float(off[i]) if has_lane[i] else None,
                     ego_replay_ade_m=float(egoerr[i]),valid_agent_ticks=int(mask[i].sum()),
                     heading_mae_rad=float(heading[i][mask[i]].mean()),jerk_abs_mean=float(jerk[i][predmask[i]].mean()),
                     lateral_acc_abs_mean=float(lateral_acc[i][predmask[i]].mean()),
@@ -135,8 +158,12 @@ def main():
                     row[label+'_ade_m']=float(err[i][gm].mean()) if gm.any() else None
                     row[label+'_velocity_mae']=float(vdiff[i][gm].mean()) if gm.any() else None
                     row[label+'_valid_ticks']=int(gm.sum())
+                for label,cond in [('moving',init[i,:,3]>=1),('slow',init[i,:,3]<1)]:
+                    jm=predmask[i]&cond[None]
+                    row[label+'_jerk']=float(jerk[i][jm].mean()) if jm.any() else None
+                    row[label+'_jerk_gt8']=float((jerk[i][jm]>8).float().mean()) if jm.any() else None
                 if rr['binding']:
-                    bm=predmask[i]; rm=bm&resolved[i]; front_res=torch.stack([q['front_resolved'] for q in rr['binding']],1)[i]; born=(ids[i,0]>=0)[None].expand_as(bm)&bm
+                    bm=predmask[i]; rm=bm&resolved[i]; front_res=front_all[i]; born=(ids[i,0]>=0)[None].expand_as(bm)&bm
                     row.update(binding_initial_eligible_fraction=float(born.sum()/bm.sum()),binding_resolved_given_initial=float(resolved[i][born].float().mean()) if born.any() else None,front_resolved_given_bound=float(front_res[bm&(frontids[i]>=0)].float().mean()) if (bm&(frontids[i]>=0)).any() else None,nominal_accel_residual_gt90_fraction=float((delta_control[i,...,0][rm]>.54).float().mean()) if rm.any() else None,nominal_curvature_residual_gt90_fraction=float((delta_control[i,...,1][rm]>.0135).float().mean()) if rm.any() else None)
                     row.update(binding_resolved_fraction=float(resolved[i][bm].float().mean()),binding_null_fraction=float((ids[i][bm]<0).float().mean()),binding_change_fraction=float(((ids[i]!=ids[i,0])&bm).sum()/bm.sum()),front_binding_change_fraction=float(((frontids[i]!=frontids[i,0])&bm).sum()/bm.sum()),binding_lateral_error_m=float(laterr[i][rm].mean()) if rm.any() else None,nominal_accel_residual_mean=float(delta_control[i,...,0][rm].mean()) if rm.any() else None,nominal_curvature_residual_mean=float(delta_control[i,...,1][rm].mean()) if rm.any() else None)
                 for t_idx in (5,10,20,40,80):

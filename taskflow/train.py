@@ -39,6 +39,9 @@ def run(a):
         score=vs/vn
         row=dict(epoch=epoch+1,train={k:v/n for k,v in sums.items()},val_motion=score,steps=steps,
                  seconds=time.time()-now,validation_count=vn)
+        row.update(train_batches=n,train_scenes_per_epoch=len(train.dataset) if not a.max_batches else None,
+                   peak_allocated_mb=torch.cuda.max_memory_allocated(device)/2**20 if device.type=='cuda' else None,
+                   peak_reserved_mb=torch.cuda.max_memory_reserved(device)/2**20 if device.type=='cuda' else None)
         with (out/'history.jsonl').open('a') as f:f.write(json.dumps(row)+'\n')
         print(json.dumps(row),flush=True)
         ck=dict(mode=a.mode,hidden=a.hidden,state=model.state_dict(),epoch=epoch+1,seed=a.seed,manifest_sha256=digest,val_motion=score)

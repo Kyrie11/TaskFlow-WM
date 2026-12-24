@@ -1,3 +1,7 @@
+# TaskFlow-WM V1.4 与 V2d 受控实验
+
+本轮入口为 [操作单](docs/RUN_NEXT_V14.md)、[第四轮报告](docs/TaskFlow-WM-R4.md)、[选型矩阵](decisions.csv) 和 [复算结果](research/round4/out)。保留旧版入口与实验。当前只实现短时物理预测、显式响应和独立任务推断探针，完整任务发现、耦合事件和规划仍待验证。
+
 # TaskFlow-WM V1.3 / V2c 前置诊断
 
 请先看 [下一轮实验操作单](docs/RUN_NEXT.md)、[第三轮验收](docs/TaskFlow-WM-review.md) 和 [选型记录](decisions.csv)。新实现保留旧模式。以下为旧版说明，实验状态和并发安排以新操作单为准。

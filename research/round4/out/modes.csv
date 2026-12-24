@@ -1,0 +1,17 @@
+stage,key,mode,objective
+free_binding,R,v11_resource,robust
+free_binding,F,v2b_feature_refresh,robust
+free_binding,P,v2b_feature_persistent,robust
+free_binding,B,v2c_feature_bind_only,robust
+free_binding,A,v2c_feature_anchor_only,robust
+control,M,v11_resource,measurement
+control,V,v13_velocity_init,measurement
+mechanism,R,v11_resource,robust
+mechanism,E,v11_exposure,robust
+mechanism,S,v13_ego_only,robust
+mechanism,N,v13_no_self,robust
+mechanism,K,v13_mask,robust
+mechanism,G,v13_generic,robust
+mechanism,T,v13_typed,robust
+residual,N,v13_no_self,robust
+residual,L,v13_residual,robust

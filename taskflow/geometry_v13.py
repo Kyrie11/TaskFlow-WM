@@ -69,6 +69,27 @@ class Registry:
                     bridge=np.linalg.norm(p[-1,:2]-self.lanes[j][0][0,:2])
                     queue.append((j,offset+s[-1]+bridge,path+(j,)))
         return out
+    def expand_distance(self,starts,limit=65.,max_paths=128):
+        """Reachable directed prefixes by distance. Return truncation explicitly.
+        Preserve multiple paths to a lane. Reject cycles and missing directed edges.
+        This ablation changes only traversal, not the initial assignment or angle.
+        """
+        from heapq import heapify, heappop, heappush
+        if max_paths<1 or limit<=0:raise ValueError("invalid search budget")
+        todo=[(-float(s),(i,)) for i,s in starts if i in self.lanes and -s<limit]
+        heapify(todo)
+        out={};expanded=0
+        while todo and expanded<max_paths:
+            offset,path=heappop(todo)
+            i=path[-1];expanded+=1
+            out.setdefault(i,[]).append((offset,path))
+            p,_,_,s=self.lanes[i]
+            for j in self.links.get(i,[]):
+                if j not in self.lanes or j in path:continue
+                bridge=np.linalg.norm(p[-1,:2]-self.lanes[j][0][0,:2])
+                nxt=float(offset+s[-1]+bridge)
+                if nxt<limit:heappush(todo,(nxt,path+(j,)))
+        return out,bool(todo)
     def _intersections(self,i,j):
         P,V,L,S=self.lanes[i];Q,W,K,T=self.lanes[j];hits=[]
         if ((P[:,:2].max(0)<Q[:,:2].min(0))|(Q[:,:2].max(0)<P[:,:2].min(0))).any():return ()

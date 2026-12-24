@@ -154,7 +154,10 @@ def features(x,valid,b,mode,return_parts=False):
     if mode.startswith('v12_'):
         from .exposure_v12 import features as exposure_features
         return exposure_features(x,valid,b,mode)
-    if mode=='v13_velocity_init':
+    if mode.startswith('v14_') and mode.removeprefix('v14_') in ('local','broadcast','front','reverse','permuted','surface_off','linear','quadratic','shared','context','front_linear','front_lag3','front_mix'):
+        from .v14 import local_features
+        return local_features(x,valid,b,mode.removeprefix('v14_'))
+    if mode=='v13_velocity_init' or mode.startswith(('v14_','v2d_')):
         from .features_v11 import context
         return context(x,valid,b,'v11_resource')
     if mode.startswith('v13_'):

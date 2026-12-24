@@ -8,6 +8,9 @@ SEEDS="${SEEDS:-17}"
 MODES="${MODES:-global relative map_raw resource raw exposure hybrid}"
 EPOCHS="${EPOCHS:-12}"
 BATCH="${BATCH:-16}"
+EVAL_BATCH="${EVAL_BATCH:-$BATCH}"
+EVAL_EXTRA=()
+if [[ "${BATCH_SAMPLES:-0}" == 1 ]]; then EVAL_EXTRA+=(--batch-samples); fi
 WORKERS="${WORKERS:-4}"
 HORIZON="${HORIZON:-10}"
 EVAL_HORIZON="${EVAL_HORIZON:-20}"
@@ -34,6 +37,9 @@ PY
 git rev-parse HEAD >> "$BASE/environment.txt" 2>/dev/null || true
 cp "$DATA/manifest.json" "$BASE/data_manifest.json"
 "$PYTHON_BIN" -m taskflow.audit --data "$DATA" --out "$BASE/data_audit.json" --device "$DEVICE" --batch-size "$BATCH" --workers "$WORKERS"
+if [[ "${TFWM_V14_AUDIT:-0}" == 1 ]]; then
+  "$PYTHON_BIN" -m taskflow.resource_probe --data "$DATA" --out "$BASE/resource_roles.json" --device "$DEVICE" --batch-size "$BATCH" --workers "$WORKERS"
+fi
 if [[ ! -f "$BASE/toy/manifest.json" ]]; then
   "$PYTHON_BIN" -m taskflow.synthetic --out "$BASE/toy" --train 16 --val 8 --test "$TOY_SCENES"
 fi
@@ -70,11 +76,11 @@ CHECK
       echo "Existing checkpoint $DST/train/best.pt (not retraining; use a fresh BASE for changed config)"
     fi
     for SPLIT in $SPLITS; do
-      "$PYTHON_BIN" -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$BATCH" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
+      "$PYTHON_BIN" -m taskflow.evaluate --data "$DATA" --ckpt "$DST/train/best.pt" --out "$DST/$SPLIT" --split "$SPLIT" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --batch-size "$EVAL_BATCH" "${EVAL_EXTRA[@]}" --workers "$WORKERS" --max-scenes "$MAX_SCENES"
     done
-    "$PYTHON_BIN" -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --max-scenes "$TOY_SCENES"
+    "$PYTHON_BIN" -m taskflow.reactive --scene-batch "${SCENE_BATCH:-0}" --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/reactive_toy" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon "$EVAL_HORIZON" --samples "$SAMPLES" --max-scenes "$TOY_SCENES"
     if [[ "${RUN_MATCHED:-0}" == 1 ]]; then
-      "$PYTHON_BIN" -m taskflow.reactive --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/matched" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon 20 --samples "$SAMPLES" --max-scenes "$TOY_SCENES" --matched
+      "$PYTHON_BIN" -m taskflow.reactive --scene-batch "${SCENE_BATCH:-0}" --toy-data "$BASE/toy" --ckpt "$DST/train/best.pt" --out "$DST/matched" --device "$DEVICE" --seed "${EVAL_SEED:-$SEED}" --horizon 20 --samples "$SAMPLES" --max-scenes "$TOY_SCENES" --matched
     fi
   done
   fi
