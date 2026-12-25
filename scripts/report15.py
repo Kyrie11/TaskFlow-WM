@@ -19,8 +19,14 @@ def run(a):
             if (split,name,c['seed']) in runs:raise ValueError(pt)
             runs[split,name,c['seed']]=pt
             index.setdefault((split,name),set()).add(c['seed'])
-    if not configs:raise RuntimeError('No complete runs')
-    if any(not (d/'done.json').exists() for d in base.iterdir() if d.is_dir()):raise RuntimeError('Incomplete jobs')
+    if not configs:
+        print('No complete runs. Inspect job logs for Wrong cohort or training errors. No summary written.')
+        return
+    if any(not (d/'done.json').exists() for d in base.iterdir() if d.is_dir()):
+        print('Incomplete jobs. Only matched completed seeds will be used.')
+        (base/'partial.json').write_text(json.dumps([d.name for d in base.iterdir() if d.is_dir() and not (d/'done.json').exists()]))
+    elif (base/'partial.json').exists():
+        (base/'partial.json').write_text('[]')
     def read(pt):
         v=pd.read_csv(pt,dtype={'key':str}).set_index(['group','key']).sort_index()
         if not v.index.is_unique:raise ValueError(pt)
@@ -47,8 +53,8 @@ def run(a):
         for pair in pairs:
             names=pair.split()
             if any((split,n) not in index for n in names):continue
-            seeds=sorted(index[split,names[0]])
-            if any(set(seeds)!=index[split,n] for n in names):raise ValueError('Mismatched seeds: '+pair)
+            seeds=sorted(set.intersection(*(index[split,n] for n in names)))
+            if not seeds:continue
             tables=[]
             for seed in seeds:
                 vs=[read(runs[split,n,seed]) for n in names]
@@ -73,14 +79,18 @@ def run(a):
                                      delta=m[:,i].mean(),lo=lo,hi=hi,per_seed=' '.join('%.7g'%x for x in A[:,:,i].mean(1))))
     pd.DataFrame(rows).to_csv(base/'paired.csv',index=False)
     with zipfile.ZipFile(str(base)+'_summary.zip','w',zipfile.ZIP_DEFLATED) as z:
-        for pt in [base/'summary.csv',base/'paired.csv',*base.glob('*/config.json'),*base.glob('*/done.json'),*base.glob('*/train.jsonl')]:
+        for pt in [base/'summary.csv',base/'paired.csv',*[d.parent/k for d in base.glob('*/done.json') for k in ('config.json','done.json','train.jsonl') if (d.parent/k).exists()]]:
             z.write(pt,str(pt.relative_to(base)))
-        for pt in (Path(configs[0]['index'])/'cohort.json',Path(a.latent)/'discovery.json',Path(a.obs),Path(a.graph)/'graph.json',Path(a.graph)/'score.json'):
-            if pt.exists():
+        old_index=Path(configs[0]['index'])
+        for pt in (base/'partial.json',base.parent/old_index.name/'cohort.json',Path(a.latent)/'discovery.json',Path(a.obs),Path(a.graph)/'graph.json',Path(a.graph)/'score.json'):
+            if pt.is_file() and pt.stat().st_size:
+                try:meta=json.loads(pt.read_text())
+                except ValueError:continue
+                if pt.name=='cohort.json' and meta.get('index_hash')!=configs[0]['index_hash']:continue
                 if pt.name in ('discovery.json',Path(a.obs).name) and json.loads(pt.read_text())['index_hash']!=configs[0]['index_hash']:continue
                 z.write(pt,pt.name)
     print(len(configs),'jobs',len(rows),'paired rows',str(base)+'_summary.zip')
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('--base',required=True);p.add_argument('--obs',default='runs/obs15.json');p.add_argument('--latent',default='runs/filter15');p.add_argument('--graph',default='runs/graph15')
+    p.add_argument('--base',required=True);p.add_argument('--obs',default='/data0/senzeyu2/TaskFlow-WM/runs/obs15.json');p.add_argument('--latent',default='/data0/senzeyu2/TaskFlow-WM/runs/filter15');p.add_argument('--graph',default='/data0/senzeyu2/TaskFlow-WM/runs/graph15')
     run(p.parse_args())

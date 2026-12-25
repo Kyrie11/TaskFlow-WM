@@ -1,0 +1,31 @@
+{
+  "peak_train_allocated_MB": 343.60009765625,
+  "epoch_count": 360,
+  "epoch12_best": 27,
+  "v15_screen": {
+    "configs": 30,
+    "rows": 1728,
+    "paired": 17496,
+    "arms": 64
+  },
+  "ab15": {
+    "configs": 15,
+    "rows": 972,
+    "paired": 8991,
+    "arms": 36
+  },
+  "cd15": {
+    "configs": 11,
+    "rows": 513,
+    "paired": 4374,
+    "arms": 19
+  },
+  "ef15": {
+    "configs": 6,
+    "rows": 324,
+    "paired": 2673,
+    "arms": 12
+  },
+  "max_abs_difference": 1.9984014443252818e-15,
+  "confirm_failed": 27
+}

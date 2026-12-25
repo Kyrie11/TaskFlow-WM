@@ -7,7 +7,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from taskflow.geometry_v13 import Registry
 
-def examine(s,item,c,export,group=None):
+def examine(s,item,c,export,group=None,pathcheck=None):
     from taskflow.prepare import rotate
     idx=np.where(item['valid'][10])[0]
     ego=s.tracks[s.sdc_track_index].states[10];origin=np.array([ego.center_x,ego.center_y])
@@ -22,6 +22,9 @@ def examine(s,item,c,export,group=None):
     c.update(scenes=1,agents=len(x)-1,missing_lane=sum(not z for z in starts[1:]))
     for i in range(1,len(x)):
         candidates={k:reg.candidates(q[0],q[i]) for k,q in by_kind.items()}
+        if pathcheck is not None:
+            from tf16.pathcheck import tally
+            tally(item,idx,i,candidates,origin,ego.heading,pathcheck)
         for k,q in candidates.items():c[k+'_agents']+=int(bool(q));c[k+'_hits']+=len(q)
         q=candidates['broad'];c['broad_moving_agents']+=int(bool(q) and x[i,3]>1 and x[0,3]>1)
         retained=[];keys=[]
@@ -43,6 +46,8 @@ def examine(s,item,c,export,group=None):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--root',required=True);p.add_argument('--out',required=True)
     p.add_argument('--records',type=int,default=500);p.add_argument('--seed',type=int,default=17);p.add_argument('--export',action='store_true')
+    p.add_argument("--pathcheck",action="store_true")
+    weak=defaultdict(Counter)
     a=p.parse_args();assert a.records>0
     from taskflow.prepare import records,convert
     from taskflow.data import split_for
@@ -61,7 +66,7 @@ def main():
                 seen.add(s.scenario_id);item,why=convert(s,32,512,64,'agent')
                 if why:skip[why]+=1;continue
                 group=split_for(s.scenario_id,'training',str(item['layout']),'junction') or 'withheld_junction_diagnostic_only'
-                examine(s,item,table[group],export,group)
+                examine(s,item,table[group],export,group,weak[group] if a.pathcheck else None)
                 if n%50==0:print(n,dict(table),flush=True)
             if n>=a.records:break
     finally:
@@ -80,5 +85,7 @@ def main():
         row['reference_keep_rate']=row['reference_retained']/row['reference_hits'] if row['reference_hits'] else None
         row['distance_truncation_rate']=row['distance_truncated']/row['distance_queries']
     result=dict(raw=n,seed=a.seed,ignored=skip,groups=table,warning='Centerline retrieval sensitivity. Broad reference is not truth. No role, lane or crossing accuracy inferred.')
+    if a.pathcheck:
+        result.update(observed_xy=weak,xy_warning='8s realized moving path crossings, tolerance 3m; different heights possible. No negatives, role truth or independent labels.')
     (out/'graph.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 if __name__=='__main__':main()

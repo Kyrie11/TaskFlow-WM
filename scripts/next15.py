@@ -17,8 +17,9 @@ def main():
     p.add_argument('--splits',default='test_id,test_ood')
     a=p.parse_args()
     g=os.environ.get
-    data=g('DATA','data/womd_v11_matched');index=g('INDEX','runs/index15')
-    latent=g('LATENT','runs/filter15');base=Path(g('BASE','runs/v15'))
+    store=Path(g('TF_HOME','/data0/senzeyu2/TaskFlow-WM'))
+    data=g('DATA',str(store/'data/womd_v11_matched'));index=g('INDEX',str(store/'runs/index15'))
+    latent=g('LATENT',str(store/'runs/filter15'));base=Path(g('BASE',str(store/'runs/v15')))
     gpu=g('GPUS','0 1').split();workers=int(g('JOBS_PER_GPU',2))
     seeds=[int(v) for v in g('SEEDS','17').split()]
     assert gpu and workers>=1 and seeds and all(v in ('val','test_id','test_ood') for v in a.splits.split(','))
@@ -27,6 +28,9 @@ def main():
     if not a.plan:
         if not (Path(index)/'cohort.json').exists():raise FileNotFoundError(index)
         if 'latent' in a.stages and not (Path(latent)/'discovery.json').exists():raise FileNotFoundError(latent)
+        import hashlib
+        if hashlib.sha256((Path(data)/'manifest.json').read_bytes()).hexdigest()!=json.loads((Path(index)/'cohort.json').read_text())['data_sha']:
+            raise ValueError(f'Wrong cohort: {data} vs {index}. Run scripts/flow16.py doctor first')
         base.mkdir(exist_ok=True,parents=True)
     for mode,seed in itertools.product(modes,dict.fromkeys(seeds)):
         ref,surf,*reg=mode.split('-')

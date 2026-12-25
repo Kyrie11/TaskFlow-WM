@@ -27,7 +27,34 @@ def compare(rows,labels,k=8):
             v['passes_point_screen_only']=bool(pos>=200 and d['missing_candidate_rows']==0 and v['scene_ci'][0]>=limit)
         out[tag]=d
     return dict(variants=out,warning='Centerline retrieval only. Unlabeled rows excluded. Broad-in-crop filters broad ordering, not model selection. No role or area assessment.')
-if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--candidates',required=True);p.add_argument('--labels',required=True)
-    p.add_argument('--k',type=int,default=8);a=p.parse_args()
-    print(json.dumps(compare(keyed(a.candidates),keyed(a.labels),a.k),indent=2))
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--candidates',required=True,type=Path)
+    p.add_argument('--labels',type=Path)
+    p.add_argument('--out',type=Path)
+    p.add_argument('--k',type=int,default=8)
+    a=p.parse_args()
+    status={'status':'unscored','reason':'independent labels absent or all unknown','k':a.k}
+    if a.labels and a.labels.is_file():
+        labels=keyed(a.labels)
+        if any(r["acceptable"] is not None for r in labels.values()):
+            rows=keyed(a.candidates)
+            if not set(rows).intersection(labels):raise ValueError("No common keys, check cohort")
+            status=compare(rows,labels,a.k)
+            status["status"]="scored"
+            status["top1"]=compare(rows,labels,1)["variants"] if a.k!=1 else status["variants"]
+    raw=json.dumps(status,indent=2,allow_nan=False)
+    if a.out:
+        if a.out.resolve() in (a.candidates.resolve(),a.labels.resolve() if a.labels else None):raise ValueError("Use a distinct output file")
+        a.out.parent.mkdir(parents=True,exist_ok=True)
+        if status['status']=='unscored' and a.out.exists():
+            try:old=json.loads(a.out.read_text())
+            except ValueError:old={}
+            if old.get("status")=="scored":
+                print("No new labels, preserving previously scored output",file=sys.stderr)
+                print(raw);return
+        tmp=a.out.with_suffix(".tmp")
+        tmp.write_text(raw);tmp.replace(a.out)
+    print(raw)
+if __name__=='__main__':main()

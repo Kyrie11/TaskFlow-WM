@@ -1,3 +1,7 @@
+# TaskFlow-WM v16
+
+本轮运行入口见 [操作单](docs/RUN_NEXT_V16.md)，机制判断见 [第六轮分析](docs/TaskFlow-WM-R6.md)。默认保存到 /data0/senzeyu2/TaskFlow-WM。以下为旧版说明。
+
 # TaskFlow-WM V15 真实 WOMD 任务实验
 
 优先看 [操作单](docs/RUN_NEXT_V15.md)、[研究报告](docs/TaskFlow-WM-R5.md)、[选型矩阵](decisions.csv) 及 [V14 复算结果](research/round5/out)。运行 bash scripts/start15.sh 启动真实数据筛查。旧版实验入口仅用于存档复现，V15 不生成交通场景。
