@@ -1,0 +1,20 @@
+{
+  "confirm15": {
+    "runs": 27,
+    "rows": 5643,
+    "max_delta_error": 7.771561172376096e-16,
+    "max_seed_rounding": 4.631406458344145e-08
+  },
+  "screen": {
+    "runs": 43,
+    "rows": 126621,
+    "max_delta_error": 1.3882124616504399e-15,
+    "max_seed_rounding": 4.74046482068502e-08
+  },
+  "zone_val": {
+    "runs": 3,
+    "rows": 6048,
+    "max_delta_error": 5.321340495524109e-16,
+    "max_seed_rounding": 4.983933626911963e-09
+  }
+}

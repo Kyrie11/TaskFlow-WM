@@ -1,3 +1,7 @@
+# TaskFlow-WM v17
+
+先看 [v17 运行说明](docs/RUN_NEXT_V17.md)、[第七轮报告](docs/TaskFlow-WM-R7.md) 和 [决策矩阵](decisions.csv)。本轮使用真实 WOMD，新增入口 scripts/flow17.py 和 scripts/start17.sh。代码包未附训练数据、GPU 测试结果或人工标签。R16 复算及代数自测见 research/round7。下方是历版记录。
+
 # TaskFlow-WM v16
 
 本轮运行入口见 [操作单](docs/RUN_NEXT_V16.md)，机制判断见 [第六轮分析](docs/TaskFlow-WM-R6.md)。默认保存到 /data0/senzeyu2/TaskFlow-WM。以下为旧版说明。

@@ -1,0 +1,163 @@
+"""Partial and complete summaries. Never use missing seeds as replicates."""
+import json,os
+from pathlib import Path
+import numpy as np
+import pandas as pd
+
+PAIRS="""mark-off@teacher-off mark-off@clock-off
+mark-off@teacher-off pin-off
+mark-off post-off
+mark-off near-off
+mark-off base-off
+mark-off refresh-off
+mark-off pin-off
+mark-off hold-off
+near-off post-off
+base-long base-off
+base-long base-mem
+base-long base-linear
+base-instant base-linear
+base-instant base-off
+base-long base-instant
+base-delay base-long
+base-delay base-off
+history-tasklong history-task
+history-tasklong history-off
+base-off direct-off
+oracle-off base-off
+oracle-off coverage-off
+oracle-off type-off
+oracle-off flat-off
+oracle-off wrong-off
+oracle-off shuffle-off
+oracle-off perm-off
+pin-off refresh-off
+hold-off refresh-off
+hold-off pin-off
+bounded-off fixed-off
+bounded-off pin-off
+fixed-off pin-off
+online-off base-off
+history-off online-off
+history-off base-off
+history-off unsup-off
+unsup-off base-off
+latent-off half-off
+latent-off freeid-off
+latent-off pin-off
+latent-off base-off
+base-linear base-off
+base-mem base-linear
+base-mem base-off
+oracle-task oracle-linear wrong-task wrong-linear
+oracle-task oracle-linear perm-task perm-linear
+history-task history-present
+post-off pin-off
+post-joint pin-off
+post-joint refresh-off
+post-joint hold-off
+post-joint pre-mem
+post-joint pin-mem
+pre-joint pre-mem
+pre-off pin-off
+post-off pre-off
+post-mem post-off
+post-mem pre-mem
+post-mem pin-mem
+pre-mem pin-mem
+post-joint pre-joint
+post-joint post-mem
+post-mem post-off pin-mem pin-off
+post-joint post-off pre-joint pre-off
+base-zone base-off
+base-zone base-zmask
+base-zmask base-off"""
+for ref in ('oracle','online','history','latent','wrong','perm','pin','unsup'):
+    PAIRS+='\n'+'\n'.join(f'{ref}-{a} {ref}-{b}' for a,b in [('task','linear'),('task','present'),('task','half'),('task','off'),('linear','off'),('mem','off')])
+    PAIRS+=f'\n{ref}-linear {ref}-off base-linear base-off\n{ref}-task {ref}-off base-linear base-off\n{ref}-task base-off'
+CI_GROUPS='confirmed reachable mobile_confirmed all assigned compete front moving_front other_near group_replacement group5_replacement group_reacquired group_same_front moving_change switch_compete perm_changed different shared at_shared risk5 risk10 risk19 brake accel'.split()
+CI_METRICS='joint19 soft_event19 mark_hit mark_mass lateral_abs20 longitudinal_abs20 onset_time_bias ade energy speed onset_ibs task_hit task_brier reset_brier5 reset_brier10 reset_brier19'.split()
+
+def boot(v):
+    n=len(v)
+    if n<2:return None,None
+    rng=np.random.default_rng(1716)
+    stats=np.concatenate([v[rng.integers(n,size=(50,n))].mean(1) for _ in range(20)])
+    return np.quantile(stats,[.025,.975])
+
+def report(base,planned):
+    base=Path(base)
+    records={};summary=[];config=None;missing=[]
+    from functools import lru_cache
+    @lru_cache(maxsize=8)
+    def load(p):
+        t=pd.read_csv(p,dtype={'key':str}).set_index(['group','key']).sort_index()
+        if not t.index.is_unique or t.empty:raise ValueError(p)
+        return t
+    for tag in planned:
+        root=base/tag
+        if not (root/'done.json').is_file():
+            missing.append(tag);continue
+        c=json.loads((root/'config.json').read_text())
+        fields=('data_sha','index_hash','code_sha','epochs','warmup','hidden','batch','eval_batch','splits','samples','lr','ce','jerk','updates','horizon','event_weight','replay')
+        cfg={k:c.get(k) for k in fields}
+        if config and cfg!=config:raise ValueError(f'Incompatible {tag}')
+        config=cfg
+        if tag!=f"{c['ref']}-{c['surface']}_{c['seed']}":raise ValueError(tag)
+        trials=json.loads((root/'done.json').read_text())['trials']
+        for sp in c['splits'].split(','):
+            for r,s in trials:
+                alt=f'{r}-{s}';p=root/f'{sp}__{alt}.csv'
+                name=tag.rsplit('_',1)[0]
+                if alt!=name:name+='@'+alt
+                t=load(p)
+                records.setdefault((sp,name),{})[c['seed']]=p
+                gr=t.groupby(level=0)
+                z=gr.mean();z['scenes']=gr.size();z['actors']=gr.actors.sum();z['labeled']=gr.labeled.sum()
+                z['labeled_scenes']=gr.labeled.apply(lambda v:(v>0).sum())
+                summary.append(z.reset_index().assign(split=sp,arm=name,seed=c['seed']))
+    status={'planned':len(planned),'missing':missing,'complete':len(planned)-len(missing),'partial':bool(missing)}
+    (base/'status.json').write_text(json.dumps(status,indent=2))
+    if not summary:
+        print('No completed jobs. See status.json and job logs.');return
+    pd.concat(summary,ignore_index=True).to_csv(base/'summary.csv',index=False)
+    # Preserve selected scene-level paired contrasts only (hashed SID, no trajectories).
+    cluster=[]
+    pairs=list(dict.fromkeys(PAIRS.splitlines()+sorted({n.split('@')[0]+' '+n for sp,n in records if '@' in n})))
+    rows=[]
+    for sp in sorted({k[0] for k in records}):
+        for pair in pairs:
+            maps=[records.get((sp,k),{}) for k in pair.split()]
+            seeds=sorted(set.intersection(*(set(d) for d in maps)))
+            if not seeds:continue
+            diffs=[]
+            for seed in seeds:
+                tabs=[load(d[seed]) for d in maps]
+                # Structural difference: only event models have extra risk strata.
+                common=set.intersection(*(set(t.index.get_level_values(0)) for t in tabs))
+                if any(any(not g.startswith('risk') and g not in ('confirmed','reachable','mobile_confirmed') for g in set(t.index.get_level_values(0))-common) for t in tabs):raise ValueError(pair)
+                tabs=[t.loc[t.index.get_level_values(0).isin(common)] for t in tabs]
+                if any(not t[['actors','labeled']].equals(tabs[0][['actors','labeled']]) for t in tabs):raise ValueError(pair)
+                cols=sorted(set.intersection(*(set(z.columns) for z in tabs)))
+                tabs=[z[cols] for z in tabs]
+                d=tabs[0]-tabs[1]
+                if len(tabs)==4:d=d-tabs[2]+tabs[3]
+                if diffs and not d.index.equals(diffs[0].index):raise ValueError('scene mismatch')
+                diffs.append(d)
+            for g,t in diffs[0].groupby(level=0):
+                arr=np.stack([d.loc[g].values for d in diffs])
+                for j,metric in enumerate(t.columns):
+                    if metric in ('actors','labeled','anchor_hit','nearest_hit'):continue
+                    v=arr[:,:,j]
+                    if np.isnan(v).all():continue
+                    if metric.startswith('task_'):v=v[:,~np.isnan(v).all(0)]
+                    if not np.isfinite(v).all():raise ValueError((pair,g,metric))
+                    avg=v.mean(0)
+                    if g in ('all','moving_change','confirmed','mobile_confirmed','risk19','front','moving_front','group_replacement','group_reacquired') and metric in CI_METRICS and len(avg)==len(t):
+                        cluster.append(pd.DataFrame(dict(split=sp,contrast=pair,group=g,metric=metric,key=t.index.get_level_values('key'),delta=avg)))
+                    lo,hi=boot(avg) if metric in CI_METRICS and g in CI_GROUPS else (None,None)
+                    rows.append(dict(split=sp,contrast=pair,group=g,metric=metric,n=len(avg),
+                         seeds=' '.join(map(str,seeds)),delta=avg.mean(),lo=lo,hi=hi,per_seed=' '.join('%.8g'%u for u in v.mean(1))))
+    pd.DataFrame(rows,columns=['split','contrast','group','metric','n','seeds','delta','lo','hi','per_seed']).to_csv(base/'paired.csv',index=False)
+    if cluster:pd.concat(cluster,ignore_index=True).to_csv(base/'cluster.csv.gz',index=False)
+    print(status,flush=True)
