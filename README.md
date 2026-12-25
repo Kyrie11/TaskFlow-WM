@@ -1,3 +1,7 @@
+# TaskFlow-WM V15 真实 WOMD 任务实验
+
+优先看 [操作单](docs/RUN_NEXT_V15.md)、[研究报告](docs/TaskFlow-WM-R5.md)、[选型矩阵](decisions.csv) 及 [V14 复算结果](research/round5/out)。运行 bash scripts/start15.sh 启动真实数据筛查。旧版实验入口仅用于存档复现，V15 不生成交通场景。
+
 # TaskFlow-WM V1.4 与 V2d 受控实验
 
 本轮入口为 [操作单](docs/RUN_NEXT_V14.md)、[第四轮报告](docs/TaskFlow-WM-R4.md)、[选型矩阵](decisions.csv) 和 [复算结果](research/round4/out)。保留旧版入口与实验。当前只实现短时物理预测、显式响应和独立任务推断探针，完整任务发现、耦合事件和规划仍待验证。

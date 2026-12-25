@@ -51,7 +51,7 @@ def geometry(x,valid,b,bound_lane=None,bound_front=None):
     return res,meta
 
 
-def context(x,valid,b,mode,history=None,anchor=None,return_meta=False):
+def context(x,valid,b,mode,history=None,anchor=None,return_meta=False,cache15=None):
     mode=mode.removeprefix('v11_'); p=x[...,:2]; h=unit(x[...,2]); v=x[...,3]
     e=x[:,0:1]; ep=e[...,:2]; eh=unit(e[...,2]); rel=ep-p
     raw=torch.stack((dot(rel,h)/50,dot(rel,perp(h))/20,dot(eh,h),dot(eh,perp(h)),(e[...,3]-v)/20,
@@ -64,7 +64,7 @@ def context(x,valid,b,mode,history=None,anchor=None,return_meta=False):
         if mode=='global':
             g[...,0:4]=torch.cat((ep/50,eh),-1).expand(-1,x.shape[1],-1);g[...,4]=e[...,3]/30;g[...,9:13]=0
         return torch.cat((g,zero,zero),-1).clamp(-5,5)*valid[...,None]
-    res,m=geometry(x,valid,b)
+    res,m=geometry(x,valid,b) if cache15 is None else cache15
     if mode=='map_raw':
         lane=torch.where(m['lane_ok'][...,None],gather(b['lanes'],m['lane_index'])/50,0.)
         def neighbor(tag):

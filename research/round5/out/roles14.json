@@ -1,0 +1,150 @@
+{
+  "config": {
+    "data": "/home/senzeyu2/code/TaskFlow-WM/data/womd_v11_matched",
+    "out": "runs/roles14.json",
+    "device": "cpu",
+    "batch_size": 32,
+    "workers": 2,
+    "max_batches": 0
+  },
+  "manifest_sha256": "9d48f4ee89fac3010174e12a24be6c69548e304252df4c11c2331c6405b46c61",
+  "splits": {
+    "train": {
+      "counts": {
+        "scenes": 3952,
+        "agents": 79658,
+        "lane_valid": 51943,
+        "ego_lane_valid_scenes": 3947,
+        "map_cap_scenes": 3248,
+        "zone_cap_scenes": 1016,
+        "zone_candidates": 122642,
+        "any_candidate": 66032,
+        "both_lanes": 33271,
+        "own_pair": 2708,
+        "shared_pair": 1,
+        "approach": 0,
+        "old_role": 0,
+        "shared_not_old_role": 0,
+        "shared_moving": 0,
+        "shared_nearest_mismatch": 0,
+        "pair_both_ids_in_crop": 122642,
+        "pair_bad_ids": 0
+      },
+      "agent_fractions": {
+        "lane_valid": 0.6520751211428858,
+        "any_candidate": 0.8289437344648372,
+        "both_lanes": 0.41767305229857643,
+        "own_pair": 0.033995330035903486,
+        "shared_pair": 1.2553666926109116e-05,
+        "approach": 0.0,
+        "old_role": 0.0,
+        "shared_not_old_role": 0.0,
+        "shared_moving": 0.0,
+        "shared_nearest_mismatch": 0.0
+      }
+    },
+    "val": {
+      "counts": {
+        "scenes": 459,
+        "agents": 9132,
+        "lane_valid": 6326,
+        "ego_lane_valid_scenes": 459,
+        "map_cap_scenes": 373,
+        "zone_cap_scenes": 106,
+        "zone_candidates": 13856,
+        "any_candidate": 7385,
+        "both_lanes": 3936,
+        "own_pair": 318,
+        "shared_pair": 0,
+        "approach": 0,
+        "old_role": 0,
+        "shared_not_old_role": 0,
+        "shared_moving": 0,
+        "shared_nearest_mismatch": 0,
+        "pair_both_ids_in_crop": 13856,
+        "pair_bad_ids": 0
+      },
+      "agent_fractions": {
+        "lane_valid": 0.6927288655278143,
+        "any_candidate": 0.808694699956198,
+        "both_lanes": 0.43101182654402104,
+        "own_pair": 0.03482260183968462,
+        "shared_pair": 0.0,
+        "approach": 0.0,
+        "old_role": 0.0,
+        "shared_not_old_role": 0.0,
+        "shared_moving": 0.0,
+        "shared_nearest_mismatch": 0.0
+      }
+    },
+    "test_id": {
+      "counts": {
+        "scenes": 751,
+        "agents": 15474,
+        "lane_valid": 9949,
+        "ego_lane_valid_scenes": 750,
+        "map_cap_scenes": 625,
+        "zone_cap_scenes": 206,
+        "zone_candidates": 25279,
+        "any_candidate": 13304,
+        "both_lanes": 6718,
+        "own_pair": 580,
+        "shared_pair": 1,
+        "approach": 0,
+        "old_role": 0,
+        "shared_not_old_role": 0,
+        "shared_moving": 0,
+        "shared_nearest_mismatch": 0,
+        "pair_both_ids_in_crop": 25279,
+        "pair_bad_ids": 0
+      },
+      "agent_fractions": {
+        "lane_valid": 0.6429494636163888,
+        "any_candidate": 0.8597647667054413,
+        "both_lanes": 0.4341476024298824,
+        "own_pair": 0.03748222825384516,
+        "shared_pair": 6.462453147214683e-05,
+        "approach": 0.0,
+        "old_role": 0.0,
+        "shared_not_old_role": 0.0,
+        "shared_moving": 0.0,
+        "shared_nearest_mismatch": 0.0
+      }
+    },
+    "test_ood": {
+      "counts": {
+        "scenes": 4071,
+        "agents": 94991,
+        "lane_valid": 61080,
+        "ego_lane_valid_scenes": 4064,
+        "map_cap_scenes": 3818,
+        "zone_cap_scenes": 2450,
+        "zone_candidates": 216121,
+        "any_candidate": 94991,
+        "both_lanes": 56458,
+        "own_pair": 10547,
+        "shared_pair": 194,
+        "approach": 77,
+        "old_role": 0,
+        "shared_not_old_role": 77,
+        "shared_moving": 36,
+        "shared_nearest_mismatch": 56,
+        "pair_both_ids_in_crop": 216121,
+        "pair_bad_ids": 0
+      },
+      "agent_fractions": {
+        "lane_valid": 0.6430082849954206,
+        "any_candidate": 1.0,
+        "both_lanes": 0.5943510437830952,
+        "own_pair": 0.1110315714120285,
+        "shared_pair": 0.0020422987440915454,
+        "approach": 0.0008106031097682939,
+        "old_role": 0.0,
+        "shared_not_old_role": 0.0008106031097682939,
+        "shared_moving": 0.00037898327209946205,
+        "shared_nearest_mismatch": 0.000589529534376941
+      }
+    }
+  },
+  "warning": "Coverage funnel, not annotation-based correctness; shared pair requires exact current lane IDs; successor topology not implemented."
+}

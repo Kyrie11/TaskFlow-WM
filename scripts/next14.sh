@@ -17,7 +17,7 @@ base=${BASE:-runs/v14_${stage}_b${bs}}
 read -r -a gpu <<< "${GPUS:-0 1}"
 # Queue independently launched V14 stages that use overlapping device IDs.
 # Sort first, so inverted GPU order cannot deadlock. Optional for managed clusters.
-if [[ "${TFWM_QUEUE:-1}" == 1 ]] && command -v flock >/dev/null; then
+if [[ "${TFWM_QUEUE:-0}" == 1 ]] && command -v flock >/dev/null; then
     lockdir="${XDG_CACHE_HOME:-$HOME/.cache}/taskflow-wm"
     mkdir -p "$lockdir"
     while read -r g; do

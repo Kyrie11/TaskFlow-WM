@@ -47,7 +47,10 @@ class WorldModel(nn.Module):
         h=self.update(x,mask,b,h)
         kind=getattr(self,"delivery_override",self.variant)
         local=kind in ('local','front','reverse','permuted')
-        if local or self.surface or kind=='broadcast':
+        if memory is not None and 'geo15' in memory:
+            from .features_v11 import context
+            f=context(x,mask,b,'v11_resource',cache15=memory['geo15'])
+        elif local or self.surface or kind=='broadcast':
             from .v14 import local_features,basis
             f=local_features(x,mask,b,kind)
         else:
@@ -73,6 +76,7 @@ class WorldModel(nn.Module):
         inputs=torch.cat((z,a),-1)
         out=self.head(inputs)
         mu=out[...,:2]
+        if hasattr(self,"probe15"):mu=mu+self.probe15(inputs,x,mask,b,memory)
         if self.surface:
             W=self.coef(torch.zeros_like(inputs) if kind=='shared' else inputs).unflatten(-1,(2,16))
             phi=basis(e,kind)
@@ -105,9 +109,13 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
     if not mask[:,0].all():raise ValueError('Ego must be valid at rollout start')
     ys=[]; us=[]; mus=[]; logs=[]; xs=[]; los=[]; his=[]; bind=[]
     anchor=None
+    # Reuse geometry only when the binding is exactly the fresh argmin at
+    # this same tick. Never cache across ticks, pinned bindings or task resets.
+    fast15=hasattr(model,'probe15') and model.mode=='v2d_refresh' and task_anchor is None and getattr(model,'cache15',True)
+    if fast15:from .features_v11 import geometry
     if model.task:
         from .binding import birth,anchored,refresh_values
-        anchor=birth(x,mask,b) if task_anchor is None else task_anchor
+        anchor=(None if fast15 else birth(x,mask,b)) if task_anchor is None else task_anchor
         initial_anchor=anchor
     if ego_actions is None:
         # Per-interval independent replay proxies. Only the integrator below
@@ -119,7 +127,10 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
         xs.append(x)
         prepared=None
         if model.task:
-            if model.mode in ('v2a_refresh','v2b_feature_refresh','v2d_refresh','v2d_geometry','v2d_nominal','v2d_speed'):
+            if fast15:
+                memory['geo15']=geometry(x,mask,b)
+                anchor=birth(x,mask,b,cache15=memory['geo15'])
+            elif model.mode in ('v2a_refresh','v2b_feature_refresh','v2d_refresh','v2d_geometry','v2d_nominal','v2d_speed'):
                 if j or task_anchor is not None:anchor=birth(x,mask,b)
                 if model.mode=='v2d_speed':anchor=dict(anchor,speed=initial_anchor['speed'])
             elif model.mode in ('v2b_bind_only','v2c_feature_bind_only','v2d_bind'):
@@ -128,7 +139,7 @@ def rollout(model,b,start,steps,noise=None,ego_actions=None,freeze=None,replay_e
                 if j or task_anchor is not None:
                     fresh=birth(x,mask,b)
                     anchor=dict(anchor,lane=fresh['lane'],front=fresh['front'])
-            prepared=anchored(x,mask,b,anchor)
+            prepared=anchored(x,mask,b,anchor,cache15=memory.get("geo15"))
         mu,log,h=model.decide(x,mask,b,h,anchor,prepared,memory)
         z=mu if noise is None else mu+log.exp()*noise[:,j]
         lo,hi=bounds(x)
@@ -212,9 +223,9 @@ def robust_loss(model,b,start,steps,proxy_weight=.15):
     score=(score*m[:,0]).sum()/m[:,0].sum().clamp_min(1)
     loss=proxy_weight*nll+surrogate+.5*score
     if model.mode=='v13_residual':loss=loss+.01*model.raw_R.square().sum()
-    if model.mode=='v14_smooth':
+    if model.mode=='v14_smooth' or getattr(model,'jerk15',0.):
         # Dimensionless jerk penalty, fixed scale of 10 m/s^3.
-        loss=loss+.02*((pred[...,4]-r['pre'][...,4]).square()*m).sum()/denom
+        loss=loss+getattr(model,"jerk15",.02)*((pred[...,4]-r['pre'][...,4]).square()*m).sum()/denom
     # Materialize all metrics together so CUDA transfers one small tensor.
     obs=torch.stack((m[:,0],m[:,0]&km),-1)
     total=obs.sum().clamp_min(1)

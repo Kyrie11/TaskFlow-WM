@@ -6,13 +6,13 @@ from .features_v11 import geometry
 from .features import dot,unit,perp
 from .physics import bounds,project,wrap
 
-def birth(x,valid,b):
-    _,m=geometry(x,valid,b)
+def birth(x,valid,b,cache15=None):
+    _,m=geometry(x,valid,b) if cache15 is None else cache15
     return dict(lane=m['lane_id'],front=m['front_id'],speed=x[...,3].clamp(0,35),
                 lateral=m['lateral'].clamp(-1.5,1.5),gap=m['front_gap'].clamp(3,35))
 
-def anchored(x,valid,b,a):
-    _,m=geometry(x,valid,b,bound_lane=a['lane'],bound_front=a['front'])
+def anchored(x,valid,b,a,cache15=None):
+    _,m=geometry(x,valid,b,bound_lane=a['lane'],bound_front=a['front']) if cache15 is None else cache15
     ok=m['lane_ok']&(a['lane']>=0); fm=m['front_mask']&(a['front']>=0)
     # The lane/leader identity and birth envelope stay fixed; target geometry moves.
     # At unresolved/missing binding, do not falsely score goal satisfaction.
