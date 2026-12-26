@@ -1,0 +1,16 @@
+{
+  "rows": 58131,
+  "maxerr": 6.661338147750939e-16,
+  "cluster_rows": 402960,
+  "reconstructed": 2292,
+  "scene_err": 1.2652639352905837e-16,
+  "models": 15,
+  "last_epoch": 9,
+  "loader_frac": 0.0013395221908870322,
+  "last_graph": [
+    "44896",
+    "2000",
+    "46",
+    "97"
+  ]
+}

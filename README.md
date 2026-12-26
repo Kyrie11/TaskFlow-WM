@@ -1,3 +1,7 @@
+# TaskFlow-WM v18
+
+从 [V18 服务器操作单](docs/RUN_NEXT_V18.md) 开始，参阅 [R17 复核与研究报告](docs/TaskFlow-WM-R8.md) 和 [方案矩阵](decisions.csv)。新增 tf18、scripts/flow18.py、scripts/check18.py 和 scripts/start18.sh。研究脚本和复算表放在 research/round8。原始数据、外部训练权重与 V18 GPU 实验结果未随包提供。下方为历史记录。
+
 # TaskFlow-WM v17
 
 先看 [v17 运行说明](docs/RUN_NEXT_V17.md)、[第七轮报告](docs/TaskFlow-WM-R7.md) 和 [决策矩阵](decisions.csv)。本轮使用真实 WOMD，新增入口 scripts/flow17.py 和 scripts/start17.sh。代码包未附训练数据、GPU 测试结果或人工标签。R16 复算及代数自测见 research/round7。下方是历版记录。

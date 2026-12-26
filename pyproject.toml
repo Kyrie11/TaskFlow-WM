@@ -8,4 +8,4 @@ description = "TaskFlow-WM V0/V1 resource-relative research pilot"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24,<3", "torch>=2.1"]
 [tool.setuptools.packages.find]
-include = ["taskflow*", "tf16*", "tf17*"]
+include = ["taskflow*", "tf16*", "tf17*", "tf18*"]
