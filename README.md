@@ -1,3 +1,7 @@
+# TaskFlow-WM v20
+
+请按 [RUN_NEXT_V20.md](docs/RUN_NEXT_V20.md) 操作。见 [R19 研究报告](docs/TaskFlow-WM-R10.md) 和 [累计方案矩阵](decisions.csv)。代码位于 tf20、scripts/flow20.py、scripts/check20.py、scripts/start20.sh。R19 复算和自测位于 research/round10。本包保留原 tf19 与 taskflow 以验证旧权重。无 V20 训练结果。以下是历史版本记录。
+
 # TaskFlow-WM v19
 
 请先阅读 [服务器操作单](docs/RUN_NEXT_V19.md)、[R18 结果和 V19 研究报告](docs/TaskFlow-WM-R9.md) 与 [累计决策矩阵](decisions.csv)。新增 tf19 和 scripts 目录中的 flow19.py、start19.sh、check19.py。R18 复算见 research/round9。未随包提供原始数据、仿真结局或 V19 GPU 结果。下方为旧版记录。
