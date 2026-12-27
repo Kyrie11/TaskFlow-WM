@@ -1,3 +1,7 @@
+# TaskFlow-WM v21
+
+请使用 [双卡操作单](docs/RUN_NEXT_V21.md)、[研究报告](docs/TaskFlow-WM-R11.md) 与 [方案矩阵](decisions.csv)。新代码在 tf21 和 scripts，V20 复核代码及配对表在 research/round11。未附原始 WOMD、检查点、V21 训练结果或模拟数据。下方为历史说明。
+
 # TaskFlow-WM v20
 
 请按 [RUN_NEXT_V20.md](docs/RUN_NEXT_V20.md) 操作。见 [R19 研究报告](docs/TaskFlow-WM-R10.md) 和 [累计方案矩阵](decisions.csv)。代码位于 tf20、scripts/flow20.py、scripts/check20.py、scripts/start20.sh。R19 复算和自测位于 research/round10。本包保留原 tf19 与 taskflow 以验证旧权重。无 V20 训练结果。以下是历史版本记录。
