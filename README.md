@@ -1,3 +1,7 @@
+# TaskFlow-WM v23
+
+先读 [V23 双 A30 操作单](docs/RUN_NEXT_V23.md)、[R13 研究记录](docs/TaskFlow-WM-R13.md) 与 [方案备选矩阵](decisions.csv)。新增 tf23、scripts/flow23.py 和 scripts/start23.sh，保留旧源码以核对父模型。research/round13 内有 V22 的独立配对复核表、制图与 CPU 测试。服务器训练依赖原有真实数据和旧权重。下方为历史说明。
+
 # TaskFlow-WM v22
 
 请从 [V22 双 A30 操作单](docs/RUN_NEXT_V22.md) 开始。参见 [R12 研究报告](docs/TaskFlow-WM-R12.md) 和 [累计矩阵](decisions.csv)。本轮新增 tf22、scripts 下的 22 版工具和 research/round12。保留旧版代码作权重复用。没有随包提供原始数据、训练权重或 V22 训练结果。下方为历史说明。
