@@ -1,3 +1,18 @@
+# TaskFlow-WM v24
+
+从 [V24 双卡操作单](docs/RUN_NEXT_V24.md) 开始。参见 [R14 研究报告](docs/TaskFlow-WM-R14.md)、[证据图](docs/R23-evidence.png) 和 [累计方案矩阵](decisions.csv)。新增 tf24、scripts/flow24.py、scripts/start24.sh 与 research/round14。保留 V23 源码指纹。未附服务器原始数据与模型权重。V24 模型需要在原服务器进行真实批次检查和训练。
+
+复核 V23 时将 report 文件与 jobs 目录置于同一根目录，然后从项目根目录执行以下命令，将 /path/to/r23 换成该目录。
+
+```bash
+python -m tf24.recheck /path/to/r23 research/round14
+python research/round14/focal.py /path/to/r23
+python research/round14/figure.py /path/to/r23
+python research/round14/test_cpu.py /path/to/r23
+```
+
+以下为历史版本说明。
+
 # TaskFlow-WM v23
 
 先读 [V23 双 A30 操作单](docs/RUN_NEXT_V23.md)、[R13 研究记录](docs/TaskFlow-WM-R13.md) 与 [方案备选矩阵](decisions.csv)。新增 tf23、scripts/flow23.py 和 scripts/start23.sh，保留旧源码以核对父模型。research/round13 内有 V22 的独立配对复核表、制图与 CPU 测试。服务器训练依赖原有真实数据和旧权重。下方为历史说明。
