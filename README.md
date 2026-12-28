@@ -1,3 +1,7 @@
+# TaskFlow-WM v22
+
+请从 [V22 双 A30 操作单](docs/RUN_NEXT_V22.md) 开始。参见 [R12 研究报告](docs/TaskFlow-WM-R12.md) 和 [累计矩阵](decisions.csv)。本轮新增 tf22、scripts 下的 22 版工具和 research/round12。保留旧版代码作权重复用。没有随包提供原始数据、训练权重或 V22 训练结果。下方为历史说明。
+
 # TaskFlow-WM v21
 
 请使用 [双卡操作单](docs/RUN_NEXT_V21.md)、[研究报告](docs/TaskFlow-WM-R11.md) 与 [方案矩阵](decisions.csv)。新代码在 tf21 和 scripts，V20 复核代码及配对表在 research/round11。未附原始 WOMD、检查点、V21 训练结果或模拟数据。下方为历史说明。
