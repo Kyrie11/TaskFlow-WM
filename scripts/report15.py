@@ -7,26 +7,40 @@ import pandas as pd
 def run(a):
     base=Path(a.base)
     configs=[];index={};runs={}
-    for d in sorted(base.glob('*/done.json')):
-        c=json.loads((d.parent/'config.json').read_text());tag=d.parent.name.rsplit('_',1)[0]
+    incomplete=[]
+    complete=[]
+    for folder in sorted(f for f in base.glob('*') if f.is_dir()):
+        d=folder/'done.json'
+        try:
+            done=json.loads(d.read_text())
+            c=json.loads((folder/'config.json').read_text())
+            files=[folder/f'{split}__{ref}-{surf}.csv' for split in c['splits'].split(',') for ref,surf in done['trials']]
+            if not files or any(not f.is_file() or f.stat().st_size==0 for f in files):raise ValueError('missing tables')
+        except (OSError,KeyError,ValueError,TypeError,AttributeError) as e:
+            incomplete.append(folder.name)
+            print('incomplete',folder.name,str(e))
+            continue
+        complete.append(d)
+        tag=d.parent.name.rsplit('_',1)[0]
         if configs:
             for k in ('data_sha','index_hash','code_sha','epochs','batch','warmup','hidden','samples','eval_batch','lr','ce','splits','updates'):
                 if c[k]!=configs[0][k]:raise ValueError('Incompatible '+k)
-        configs.append(c);done=json.loads(d.read_text())
-        for pt in d.parent.glob('*__*.csv'):
+        configs.append(c)
+        for pt in dict.fromkeys(files):
             split,target=pt.stem.split('__')
             name=tag if target==c['ref']+'-'+c['surface'] else tag+'@'+target
             if (split,name,c['seed']) in runs:raise ValueError(pt)
             runs[split,name,c['seed']]=pt
             index.setdefault((split,name),set()).add(c['seed'])
-    if not configs:
-        print('No complete runs. Inspect job logs for Wrong cohort or training errors. No summary written.')
-        return
-    if any(not (d/'done.json').exists() for d in base.iterdir() if d.is_dir()):
-        print('Incomplete jobs. Only matched completed seeds will be used.')
-        (base/'partial.json').write_text(json.dumps([d.name for d in base.iterdir() if d.is_dir() and not (d/'done.json').exists()]))
-    elif (base/'partial.json').exists():
-        (base/'partial.json').write_text('[]')
+    if not configs or not runs:
+        print("No complete runs with evaluation CSVs at",base.resolve())
+        print("Expected BASE/<arm>_<seed>/done.json, config.json and <split>__<target>.csv")
+        for d in sorted(base.glob('*')) if base.exists() else []:
+            if d.is_dir():print(d.name,'done:',(d/'done.json').exists(),'log:',base/(d.name+'.log'))
+        print("Existing summaries were left unchanged.")
+        return 2
+    if incomplete:print('Incomplete jobs. Only matched completed seeds will be used.')
+    (base/'partial.json').write_text(json.dumps(incomplete))
     def read(pt):
         v=pd.read_csv(pt,dtype={'key':str}).set_index(['group','key']).sort_index()
         if not v.index.is_unique:raise ValueError(pt)
@@ -79,7 +93,7 @@ def run(a):
                                      delta=m[:,i].mean(),lo=lo,hi=hi,per_seed=' '.join('%.7g'%x for x in A[:,:,i].mean(1))))
     pd.DataFrame(rows).to_csv(base/'paired.csv',index=False)
     with zipfile.ZipFile(str(base)+'_summary.zip','w',zipfile.ZIP_DEFLATED) as z:
-        for pt in [base/'summary.csv',base/'paired.csv',*[d.parent/k for d in base.glob('*/done.json') for k in ('config.json','done.json','train.jsonl') if (d.parent/k).exists()]]:
+        for pt in [base/'summary.csv',base/'paired.csv',*[d.parent/k for d in complete for k in ('config.json','done.json','train.jsonl') if (d.parent/k).exists()]]:
             z.write(pt,str(pt.relative_to(base)))
         old_index=Path(configs[0]['index'])
         for pt in (base/'partial.json',base.parent/old_index.name/'cohort.json',Path(a.latent)/'discovery.json',Path(a.obs),Path(a.graph)/'graph.json',Path(a.graph)/'score.json'):
@@ -93,4 +107,4 @@ def run(a):
 if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('--base',required=True);p.add_argument('--obs',default='/data0/senzeyu2/TaskFlow-WM/runs/obs15.json');p.add_argument('--latent',default='/data0/senzeyu2/TaskFlow-WM/runs/filter15');p.add_argument('--graph',default='/data0/senzeyu2/TaskFlow-WM/runs/graph15')
-    run(p.parse_args())
+    raise SystemExit(run(p.parse_args()))

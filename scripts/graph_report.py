@@ -36,6 +36,8 @@ def main():
     p.add_argument('--k',type=int,default=8)
     a=p.parse_args()
     status={'status':'unscored','reason':'independent labels absent or all unknown','k':a.k}
+    if a.k<1:p.error("--k must be positive")
+    status.update(candidates_present=a.candidates.is_file(),labels_present=bool(a.labels and a.labels.is_file()))
     if a.labels and a.labels.is_file():
         labels=keyed(a.labels)
         if any(r["acceptable"] is not None for r in labels.values()):

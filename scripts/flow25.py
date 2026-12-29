@@ -6,6 +6,9 @@ from flow22 import validate
 from tf25.config import *
 from tf25.bundle import done,pack
 from tf25.report import refok
+from tf25 import report as report25
+from recover25 import focal
+report25.focus=focal  # preserve code(25) and all training signatures
 def doctor():
     a=validate(HOME/'data/womd_v11_matched',R/'index15','matched')
     import torch
