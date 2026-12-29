@@ -1,3 +1,18 @@
+# TaskFlow-WM v25
+
+先读 [操作单](docs/RUN_NEXT_V25.md)、[R15 研究记录](docs/TaskFlow-WM-R15.md)、[证据图](docs/R24-evidence.png) 和 [累计方案矩阵](decisions.csv)。本轮新增 tf25、scripts/flow25.py、scripts/start25.sh 与 research/round15。保留旧版模块以便读取冻结检查点。包中不含原始 WOMD 与权重。V25 需要原服务器的真实数据冒烟和训练。
+
+复核时把 R24 分包解压到同一目录 R24_ROOT，内含 round24 和 round23。R23_ROOT 是上轮解出的 jobs、paired.csv 所在目录。用实际路径替换命令中的目录名。
+
+```bash
+python -m tf25.recheck R24_ROOT R23_ROOT research/round15
+python research/round15/extra.py R24_ROOT R23_ROOT
+python research/round15/figure.py R24_ROOT
+python research/round15/test_cpu.py R24_ROOT R23_ROOT
+```
+
+以下为历史版本说明。
+
 # TaskFlow-WM v24
 
 从 [V24 双卡操作单](docs/RUN_NEXT_V24.md) 开始。参见 [R14 研究报告](docs/TaskFlow-WM-R14.md)、[证据图](docs/R23-evidence.png) 和 [累计方案矩阵](decisions.csv)。新增 tf24、scripts/flow24.py、scripts/start24.sh 与 research/round14。保留 V23 源码指纹。未附服务器原始数据与模型权重。V24 模型需要在原服务器进行真实批次检查和训练。
