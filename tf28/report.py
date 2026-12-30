@@ -1,6 +1,6 @@
 """Strict matched panels, scene bootstrap after averaging seeds."""
 
-from .config import *
+from .config import ARMS, EXTRA, REPLICATE, SEEDS, SPLITS, trials
 import pandas as pd, numpy as np
 
 PAIRS = """latent context

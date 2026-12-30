@@ -2,33 +2,46 @@
 
 V28 和 V27 的代码及输出目录隔离。需要已有 V27 的 WOMD matched 分片、index15 和上一轮使用的每种子 offset 父实验 config.json。沿用 V27 的 Python、PyTorch CUDA、NumPy、pandas 环境。主线从头训练，不需要下载旧权重。路径覆盖统计独立使用已生成的 round27_routes。所有试验均为研究诊断。
 
-## 1　Git 与环境
+## 1　从已上传的 V28 修复启动
 
-增量补丁或完整源码选其一。在原 V27 仓库根目录执行。若补丁放在仓库上一级，可用下列命令。先确认工作区没有与补丁重叠的本地修改。不要同时覆盖完整源码和应用补丁。
+本次增量补丁的基线为已经含有 `tf28/` 的 V28。将补丁放在仓库上一级，在原 V28 仓库根目录执行以下命令。若使用修复版完整源码，请跳过这两行。保留原先的 TF_HOME 与独立数据目录。
 
 ```bash
-git apply --check ../TaskFlow-WM-V28.patch
-git apply ../TaskFlow-WM-V28.patch
-git add pyproject.toml tf28 scripts/start28.sh scripts/flow28.py tests/test_*28.py RUN_V28.md
-git diff --cached --check
-git commit -m "Separate slow control, resource identity and observable exit response"
-git push
+git apply --check ../TaskFlow-WM-V28-fix.patch
+git apply ../TaskFlow-WM-V28-fix.patch
 ```
 
-服务器进入原仓库。已有 V27 运行环境时无需重建索引、改变历史模块或移动旧结果。
+原版 `tf28/train.py` 第 327 行在构造输出路径时触发 `NameError: name 'Path' is not defined`。V27 配置导入了 Path，V28 配置只选取了部分名字。旧入口依赖通配导入，13 个分支都会在调用 run 前退出。调度器把子进程输出重定向到了各自的 log.txt，终端只打印返回码异常。重试前可查看原始日志。
 
 ```bash
-cd /home/senzeyu2/code/TaskFlow-WM
-git pull --ff-only
+export TF_HOME=/data0/senzeyu2/TaskFlow-WM
+tail -n 40 "$TF_HOME/runs/round28/smoke/context_17/log.txt"
+```
+
+在已激活的 taskflow-wm 环境、修复后仓库根目录运行。项目依赖已补列 pandas。已有 V27 环境通常无需重装。
+
+```bash
 export TF_HOME=/data0/senzeyu2/TaskFlow-WM
 export GPUS=0,1 JOBS=2 WORKERS=1
 export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 bash scripts/start28.sh plan
 bash scripts/start28.sh doctor
+```
+
+doctor 会在派发前加载训练模块并构建命令行解析器，随后检查 matched 数据、索引、父配置与 CUDA。各任务失败时会显示分支、GPU、日志路径和最后 8 KiB 日志。并行输出按消息加锁，烟测也会检查结果清单、签名和文件摘要。输出不完整时 all 不进入正式训练。
+
+如需在没有数据或 GPU 的机器上做回归测试，可在仓库根目录运行以下命令。命令行集成测试在临时目录创建合成分片、索引和配置。默认测试 context 与 pairDelta，加 --all 覆盖 13 臂，另用 pairDelta 合成权重复测 ID 与 OOD 入口。调度器测试会故意缺失父配置并损坏临时覆盖报告，预期最后打印 PASS。
+
+```bash
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+python tests/test_cli28.py --all
+python tests/test_launcher28.py
 python tests/test_round28.py
 python tests/test_interventions28.py
 python tests/test_coverage28.py
 ```
+
+CPU 选项只供单任务烟测，正式调度仍使用 CUDA。对模型、损失、预测时域、种子、分组与比较规则均未做改动。合成测试不能替代真实 WOMD 验证。
 
 默认每卡两个进程，即四个并发任务。JOBS 按每卡计。先用 smoke 的 done.json 查看 peak_mb，同时用 nvidia-smi、CPU、磁盘吞吐与单轮耗时判断是否调到每卡 3 或 4。小模型权重大小不能代表训练峰值。若显存不足可用 JOBS=1 重启失败阶段。训练读取从 TF_HOME/data/womd_v11_matched 和 TF_HOME/runs/index15 开始，输出到 TF_HOME/runs/round28。
 
@@ -56,7 +69,9 @@ bash scripts/start28.sh pack
 bash scripts/start28.sh all && bash scripts/start28.sh replicate
 ```
 
-中断恢复用 bash scripts/start28.sh resume。若从未启动 replicate，resume 只处理验证。replication.json 存在时会继续验证及复测。已完成且摘要匹配的作业跳过。旧目录会重命名留存。若尚在 smoke 阶段就出错，先检查对应 smoke 目录的 log.txt 并重做 smoke。不要把旧版本的 done.json 复制到新目录。
+中断恢复用 bash scripts/start28.sh resume。只有 replication.json 中的代码摘要和复测列表都与当前版本相符时，resume 才继续复测。旧版本的标记不会启动测试集作业。已完成且摘要匹配的作业跳过。旧目录会重命名留存。若尚在 smoke 阶段就出错，先检查对应 smoke 目录的 log.txt 并重做 smoke。不要把旧版本的 done.json 复制到新目录。
+
+修复改变了 code(28)，旧版 V28 训练结果与 coverage 摘要将失效。V22 父配置和 V27 路径缓存不受影响。若之前已完成 coverage 且需要随包上传，请在修复后重跑 coverage。缺失或损坏的可选覆盖结果会被排除，主实验仍可打包。
 
 最后按 latest.json 给出的最新文件夹上传，主要分析先传 R28-report-*.zip，完整复核再附同目录的所有 R28-scenes-*.zip。各 ZIP 独立解压。分包避免一次上传大文件，不含权重。coverage 的状态在包内 bundle.json 的 coverage 字段。
 

@@ -1,4 +1,5 @@
-import os, sys, time, itertools
+import argparse, os, time, itertools
+from pathlib import Path
 from types import SimpleNamespace
 import numpy as np
 import pandas as pd
@@ -11,7 +12,9 @@ from tf22.model import prepare, event_targets
 from tf21.experiment import data, measures
 from tf21.model import temporal
 from tf22.risk import gaps, key
-from .config import *
+from .config import (
+    ARMS, D, INDEX, OUT, PAIR, SEEDS, SPLITS, code, digest, dump, parent, read, signature, trials,
+)
 from tf27.model import auxiliary, changed_series, METRICS, Flow
 from .model import Flow28
 from .metrics import metrics
@@ -39,7 +42,6 @@ def batch(net, raw):
 @torch.no_grad()
 def check(net, b, init):
     net.eval()
-    h = net.head27
     r = rollout(net, b, 10, 20)
     assert torch.isfinite(r["x"]).all()
     _, act, _, _ = inverse_target(b["x"][:, 10:30, 0], b["x"][:, 11:31, 0])
@@ -247,21 +249,23 @@ def evaluate(net, dl, test, smoke):
     return tab
 
 
-def run(arm, seed, phase, out, smoke):
+def run(arm, seed, phase, out, smoke, *, cpu_smoke=False):
+    if cpu_smoke and not smoke:
+        raise ValueError("CPU is only supported for smoke tests")
+    device = "cpu" if cpu_smoke else "cuda"
     begin = time.time()
     cfg = read(parent(seed, "offset") / "config.json")
     a = SimpleNamespace(**cfg)
     a.data = str(D)
     a.index = str(INDEX)
     a.workers = 0 if smoke else int(os.getenv("WORKERS", "1"))
-    setup(seed, "cuda")
-    if arm in ARMS:
-        a.batch = min(a.batch, 16)
-        a.eval_batch = 4
+    setup(seed, device)
+    a.batch = min(a.batch, 16)
+    a.eval_batch = 4
     train = data(a, "train", True)
     assert a.train_ids_sha == cfg["train_ids_sha"]
     dl = data(a, phase)
-    net = Flow28(arm, a.hidden).cuda()
+    net = Flow28(arm, a.hidden).to(device)
     head = net.head27
     state = net
     b, _ = batch(net, next(iter(dl)))
@@ -271,7 +275,7 @@ def run(arm, seed, phase, out, smoke):
             torch.load(OUT / "val" / f"{arm}_{seed}" / "head.pt", map_location="cpu", weights_only=True)
         )
     else:
-        setup(seed + 23000, "cuda")
+        setup(seed + 23000, device)
         opt = torch.optim.AdamW(state.parameters(), lr=0.002)
         for epoch in range(1 if smoke else 12):
             net.eval()
@@ -287,7 +291,7 @@ def run(arm, seed, phase, out, smoke):
                 (loss + aux).backward()
                 norm = torch.nn.utils.clip_grad_norm_(state.parameters(), 5.0, error_if_nonfinite=True)
                 opt.step()
-                log.append([float(loss), float(aux), float(norm)])
+                log.append([float(loss.detach()), float(aux.detach()), float(norm)])
             print("epoch", epoch + 1, "motion,aux,grad", np.mean(log, axis=0), flush=True)
     check(net, b, False)
     if phase == "val":
@@ -318,10 +322,23 @@ def run(arm, seed, phase, out, smoke):
             signature=signature(arm, seed, phase),
             files={p.name: digest(p) for p in names},
             elapsed=time.time() - begin,
-            peak_mb=torch.cuda.max_memory_allocated() / 2**20,
+            device=device,
+            peak_mb=0.0 if cpu_smoke else torch.cuda.max_memory_allocated() / 2**20,
         ),
     )
 
 
+def main():
+    parser = argparse.ArgumentParser(description="Train or evaluate one V28 job")
+    parser.add_argument("arm", choices=ARMS)
+    parser.add_argument("seed", type=int, choices=SEEDS)
+    parser.add_argument("phase", choices=SPLITS)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("smoke", type=int, choices=(0, 1))
+    parser.add_argument("--cpu-smoke", action="store_true", help="CPU integration tests only")
+    args = parser.parse_args()
+    run(args.arm, args.seed, args.phase, args.out, bool(args.smoke), cpu_smoke=args.cpu_smoke)
+
+
 if __name__ == "__main__":
-    run(sys.argv[1], int(sys.argv[2]), sys.argv[3], Path(sys.argv[4]), bool(int(sys.argv[5])))
+    main()
