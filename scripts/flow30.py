@@ -144,7 +144,7 @@ def work(phases, smoke=False, pilot=False):
                             sys.executable,
                             "-u",
                             "-m",
-                            "tf30.train",
+                            "tf31.smoke" if smoke else "tf30.train",
                             a,
                             str(s),
                             p,
@@ -282,8 +282,9 @@ def main(cmd):
             if not ok or cmd == "smoke":
                 return ok
         if cmd == "replicate":
-            if not all(complete(*job) for job in jobs(["val"])):
-                raise RuntimeError("Finish val with resume first")
+            missing = [f"{a}_{s}" for p, a, s in jobs(["val"]) if not complete(p, a, s)]
+            if missing:
+                raise RuntimeError(f"Invalid validation prerequisites {missing}. Run bash scripts/start31.sh audit for details")
             dump(
                 OUT / "replication.json",
                 dict(arms=REPLICATE, code=code(30), batches=[batch_size("joint"), ev_batch()]),
