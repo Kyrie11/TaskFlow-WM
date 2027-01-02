@@ -1,8 +1,10 @@
 """Frozen-checkpoint, matched-budget experiments. No ID/OOD fitting."""
 
+import math
 import os
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import torch
@@ -16,7 +18,7 @@ from tf30.config import INDEX, SEEDS, D, R, code, digest, dump, parent, read, si
 from tf30.config import OUT as SOURCE
 from tf30.model import Flow30
 
-from .metrics import evaluate
+from .metrics import TOL, evaluate
 from .model import ARMS, Net, auxiliary
 from .replay import Replay
 
@@ -71,17 +73,45 @@ def stamp(phase, arm, seed):
     return data
 
 
-def complete(phase, arm, seed):
+def compatible(saved, current):
+    # The two audited source trees are pinned outside the .py hash to avoid
+    # a self-referential checksum. Never accept a third tree by prefix/version.
+    if saved == current:
+        return True
+    pair = read(Path(__file__).with_name("compat.json"))
+    return (saved, current) == (pair["original"], pair["patched"])
+
+
+def complete(phase, arm, seed, *, current_only=False):
     try:
         d = path(phase, arm, seed)
         meta = read(d / "done.json")
         expected = {"scenes.csv.gz"}
         if phase == "val" and arm in ARMS:
             expected.add("adapter.pt")
-        return (
-            meta["stamp"] == stamp(phase, arm, seed)
-            and set(meta["files"]) == expected
-            and all(digest(d / k) == v for k, v in meta["files"].items())
+        want = stamp(phase, arm, seed)
+        saved = meta["stamp"]
+        if saved != want:
+            if current_only or not compatible(saved["code"], want["code"]):
+                return False
+            if saved != dict(want, code=saved["code"]):
+                return False
+        if arm == "replay":
+            if not 0 <= meta["fidelity"] <= TOL:
+                return False
+            if saved == want:
+                checks = meta["fidelity_checks"]
+                if (
+                    set(checks) != {"none", "both"}
+                    or any(
+                        not 0 <= v["maximum"] <= TOL or v["batches"] < 1
+                        for v in checks.values()
+                    )
+                    or meta["fidelity"] != max(v["maximum"] for v in checks.values())
+                ):
+                    return False
+        return set(meta["files"]) == expected and all(
+            digest(d / k) == v for k, v in meta["files"].items()
         )
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -192,7 +222,7 @@ def run(phase, arm, seed, *, cpu_test=False):
             or tab.empty
         ):
             raise ValueError("scene counts")
-    if err > 1e-3:
+    if not math.isfinite(err) or err > TOL:
         raise RuntimeError(
             f"tape fidelity failed: {err}. Do not interpret this intervention."
         )
@@ -206,6 +236,8 @@ def run(phase, arm, seed, *, cpu_test=False):
                 "curve": curve,
                 "selected": 1 + curve.index(min(curve)) if curve else None,
                 "fidelity": err,
+                "fidelity_checks": getattr(head, "fidelity_checks", {}),
+                "legacy_diagnostic": getattr(head, "legacy_checks", {}),
                 "seconds": time.monotonic() - start,
                 "peak_mib": torch.cuda.max_memory_allocated() / 2**20,
                 "files": {k: digest(folder / k) for k in files},

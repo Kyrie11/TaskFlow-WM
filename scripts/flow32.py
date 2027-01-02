@@ -24,7 +24,7 @@ from tf31.router import paired
 from tf31.value import selection
 from tf32.model import ARMS
 from tf32.report import summarize
-from tf32.train import ROOT, complete, path, weights
+from tf32.train import ROOT, compatible, complete, path, weights
 
 
 def jobs(phase):
@@ -53,13 +53,34 @@ def logs(p, a, s):
     return ROOT / "logs" / f"{p}_{a}_{s}.log"
 
 
-def pool(todo, cap):
+def replay_jobs(phases):
+    return [(p, "replay", s) for p in phases for s in SEEDS]
+
+
+def base_jobs():
+    return jobs("probe") + [(p, "clock", 17) for p in SPLITS] + jobs("val")
+
+
+def replay_plan(current_only):
+    # Never fall through to training, even if a different config was exported.
+    stale = [j for j in base_jobs() if j[1] != "replay" and not valid(*j)]
+    if stale:
+        raise RuntimeError(
+            f"Non-replay results missing or incompatible: {stale}. "
+            "Check TF_HOME, code, TRAIN_BATCH, PROBE_BATCH and source files. No jobs started."
+        )
+    return [
+        j for j in replay_jobs(["val"]) if not complete(*j, current_only=current_only)
+    ]
+
+
+def pool(todo, cap, *, current_only=False):
     devices = flow30.gpuids()
     if not 1 <= cap <= 8:
         raise ValueError("JOBS must be between 1 and 8 per GPU")
     q = queue.Queue()
     for task in todo:
-        if not valid(*task):
+        if not (complete(*task, current_only=True) if current_only else valid(*task)):
             q.put(task)
     if not q.qsize():
         return True
@@ -87,6 +108,10 @@ def pool(todo, cap):
                             folder.name + ".archive." + str(time.time_ns())
                         )
                     )
+                if log.exists():
+                    log.rename(
+                        log.with_name(log.name + ".archive." + str(time.time_ns()))
+                    )
                 with log.open("w") as f:
                     subprocess.run(
                         [sys.executable, "-u", "-m", *cmd],
@@ -95,7 +120,9 @@ def pool(todo, cap):
                         check=True,
                         env=dict(os.environ, CUDA_VISIBLE_DEVICES=gpu),
                     )
-                if not valid(p, a, s):
+                if not valid(p, a, s) or (
+                    current_only and not complete(p, a, s, current_only=True)
+                ):
                     raise RuntimeError("incomplete result")
                 print("done", gpu, p, a, s, flush=True)
             except Exception:  # noqa: BLE001 - log the traceback, retain other jobs and fail the run
@@ -122,15 +149,18 @@ def pack():
         or (ROOT / "val" / "latent_17").exists()
         else []
     )
-    if (ROOT / "confirm.json").exists() and read(ROOT / "confirm.json").get(
-        "code"
-    ) == code(32):
+
+    def requested(name):
+        flag = ROOT / (name + ".json")
+        return flag.exists() and compatible(read(flag).get("code"), code(32))
+
+    if requested("confirm"):
         phases += SPLITS[1:]
-    todo = (
-        jobs("probe")
-        + [("val", "clock", 17), ("test_id", "clock", 17), ("test_ood", "clock", 17)]
-        + [job for phase in phases for job in jobs(phase)]
-    )
+    todo = jobs("probe") + [(p, "clock", 17) for p in SPLITS]
+    todo += [job for phase in phases for job in jobs(phase)]
+    if requested("replay_domains"):
+        todo += replay_jobs(SPLITS[1:])
+    fidelity = []
     good = []
     missing = []
     brief = []
@@ -149,6 +179,23 @@ def pack():
         name = f"{p}/{a}_{s}/"
         good.append([p, a, s])
         brief.append((name + "done.json", (d / "done.json").read_bytes()))
+        if a == "replay":
+            meta = read(d / "done.json")
+            checks = meta.get("fidelity_checks", {})
+            old = meta.get("legacy_diagnostic", {})
+            fidelity.append(
+                {
+                    "phase": p,
+                    "seed": s,
+                    "implementation": "full" if checks else "legacy",
+                    "maximum": meta["fidelity"],
+                    "code": meta["stamp"]["code"],
+                    "none": checks.get("none", {}).get("maximum"),
+                    "both": checks.get("both", {}).get("maximum"),
+                    "diagnostic_old_none": old.get("none", {}).get("maximum"),
+                    "diagnostic_old_both": old.get("both", {}).get("maximum"),
+                }
+            )
         if p == "probe":
             probes.append(d)
             for k in ("selector.csv.gz", "scores.csv.gz", "weights.npz"):
@@ -157,6 +204,17 @@ def pack():
             f = d / "scenes.csv.gz"
             frames[p, a, s] = pd.read_csv(f, dtype={"key": str})
             details.append((name + f.name, f))
+    if fidelity:
+        brief.append(
+            ("replay_fidelity.csv", pd.DataFrame(fidelity).to_csv(index=False).encode())
+        )
+        print(
+            "replay",
+            [
+                (v["phase"], v["seed"], v["implementation"], v["maximum"])
+                for v in fidelity
+            ],
+        )
     if len(probes) == 3:
         try:
             tabs = [
@@ -185,6 +243,7 @@ def pack():
         "complete": len(good),
         "expected": len(todo),
         "missing": missing,
+        "replay": fidelity,
         "errors": errors,
     }
     bundle["details"] = archives(
@@ -215,7 +274,17 @@ def pack():
 
 
 def main(cmd):
-    if cmd not in ("plan", "audit", "all", "recover", "pack", "confirm"):
+    if cmd not in (
+        "plan",
+        "audit",
+        "all",
+        "recover",
+        "pack",
+        "confirm",
+        "resume",
+        "replay",
+        "replay_domains",
+    ):
         raise ValueError(cmd)
     devices = flow30.gpuids()
     jobs_per_gpu = int(os.getenv("JOBS", "8"))
@@ -248,6 +317,26 @@ def main(cmd):
             prepare()
             print("Cached probes", [(s, probe.done(s)) for s in SEEDS])
             return True
+        if cmd in ("resume", "replay"):
+            current = cmd == "replay"
+            todo = replay_plan(current)
+            for _, arm, seed in todo:
+                weights(seed, arm)
+            print("Replay only, no training:", todo, flush=True)
+            dump(ROOT / "val_requested.json", {"code": code(32)})
+            ok = pool(todo, jobs_per_gpu, current_only=current)
+            return pack() and ok
+        if cmd == "replay_domains":
+            if replay_plan(True) or not all(
+                valid(*j) for p in SPLITS[1:] for j in jobs(p)
+            ):
+                raise RuntimeError("Run replay and confirm first")
+            for seed in SEEDS:
+                weights(seed, "replay")
+            dump(ROOT / "confirm.json", {"code": code(32)})
+            dump(ROOT / "replay_domains.json", {"code": code(32)})
+            ok = pool(replay_jobs(SPLITS[1:]), jobs_per_gpu, current_only=True)
+            return pack() and ok
         if cmd == "all":
             dump(ROOT / "val_requested.json", {"code": code(32)})
         try:

@@ -29,6 +29,8 @@ PAIRS = [(a, "latent") for a in ARMS] + [
     ("refresh", "none"),
     ("role", "none"),
     ("anchor", "none"),
+    ("refresh", "role"),
+    ("refresh", "anchor"),
     ("both", "local"),
     ("both", "refresh"),
     ("center", "both"),
@@ -58,7 +60,54 @@ M = [
     "ptr_brier",
     "ptr_top1",
     "phase_brier",
+    "invalid",
 ]
+
+
+PARTITION = ("OO", "AA", "entry", "ab", "lost", "other")
+
+
+def path_parts(tables, arms, phase, left, right):
+    """Match the paper's all-scene denominator, including zero-mass groups."""
+    z = tables[0]
+    total = z.xs("all").actors
+    mass = (
+        z.actors.unstack("group")
+        .reindex(index=total.index, columns=PARTITION)
+        .fillna(0)
+    )
+    np.testing.assert_array_equal(mass.sum(axis=1).to_numpy(), total.to_numpy())
+    weights = mass.div(total, axis=0)
+    a = np.stack([x.path.to_numpy() for x in tables]).reshape(len(arms), len(SEEDS), -1)
+    delta = a[0] - a[1]
+    if len(arms) == 4:
+        delta = delta - a[2] + a[3]
+    values = []
+    for row in delta:
+        scores = (
+            pd.Series(row, index=z.index).unstack("group").reindex(index=total.index)
+        )
+        parts = scores.reindex(columns=PARTITION).fillna(0) * weights
+        np.testing.assert_allclose(
+            parts.sum(axis=1), scores["all"], rtol=1e-6, atol=1e-7
+        )
+        values.append(parts.to_numpy())
+    values = np.stack(values)
+    lo, hi = interval(values.mean(0))
+    for j, group in enumerate(PARTITION):
+        seeds = values[:, :, j].mean(1)
+        yield [
+            phase,
+            left,
+            right,
+            group,
+            len(total),
+            weights[group].mean(),
+            *seeds,
+            seeds.mean(),
+            lo[j],
+            hi[j],
+        ]
 
 
 def summarize(frames):
@@ -67,6 +116,7 @@ def summarize(frames):
     identity = []
     gates = []
     clock = []
+    contributions = []
     for phase in sorted({k[0] for k in frames}):
         tables = {}
         for (p, arm, s), f in frames.items():
@@ -145,6 +195,8 @@ def summarize(frames):
             t = [tables[a, s] for a in arms for s in SEEDS]
             for x in t:
                 pd.testing.assert_series_equal(t[0].actors, x.actors)
+            if set(arms) & REPLAY or left in ("soft", "switch"):
+                contributions.extend(path_parts(t, arms, phase, left, right))
             use = {}
             for name, d in t[0].groupby(level=0):
                 if name not in (
@@ -170,7 +222,18 @@ def summarize(frames):
                     fields = ["cost", "near_brier"]
                 if name not in ("all", "risk", "state"):
                     fields = [
-                        k for k in fields if k in ("path", "ptr_top1", "ptr_brier")
+                        k
+                        for k in fields
+                        if k
+                        in (
+                            "path",
+                            "ptr_top1",
+                            "ptr_brier",
+                            "late",
+                            "speed_sd",
+                            "jerk",
+                            "invalid",
+                        )
                     ]
                 if not fields:
                     continue
@@ -223,6 +286,23 @@ def summarize(frames):
                 )
     return {
         "levels": pd.DataFrame(levels),
+        "path_contributions": pd.DataFrame(
+            contributions,
+            columns=[
+                "phase",
+                "left",
+                "right",
+                "group",
+                "all_scenes",
+                "weight",
+                "s17",
+                "s29",
+                "s43",
+                "mean",
+                "lo",
+                "hi",
+            ],
+        ),
         "identity": pd.DataFrame(
             identity,
             columns=[

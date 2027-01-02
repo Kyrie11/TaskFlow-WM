@@ -7,7 +7,8 @@ import torch.nn.functional as F
 
 from taskflow.model import rollout
 from tf24.model import hist
-from tf27.resources import search
+from tf27.model import dotw
+from tf27.resources import catalog, search
 from tf28.model import Kernel28
 from tf30.model import Flow30
 
@@ -32,86 +33,100 @@ class ReplayKernel(Kernel28):
         if self.test not in MODES:
             return super().forward(x, valid, b, g, c, base, m)
         bind, renew, reset = MODES[self.test]
-        evt, index = self.tape[t]
+        evt, chosen = self.tape[t]
+        if self.training:
+            raise RuntimeError("Replay requires eval mode")
         if not t:
             self.inadmissible = []
             self.reset = []
             self.obs = []
-            m["core"] = index
-            m["last"] = torch.zeros_like(c)
-            m["xi"] = torch.zeros_like(c[..., :3])
+            m["last"] = c * 0
+            m["xi"] = c[..., :3] * 0
+
+        # Match Kernel28's candidate axis throughout the MLPs, search and
+        # reductions. Recompute geometry from THIS rollout, never copy a state.
+        candidates, _ = catalog(x, valid, b, g)
+        old = m["core"] if t else candidates[:, :, 0]
+        index = chosen if bind or not t else old
         change = evt.ne(0)
-        if bind:
-            m["core"] = index
-        index = m["core"]
-        typ = index[..., 0]
+        refresh = change & (bool(renew) or t == 0)
+        move = change & (bool(reset) or t == 0)
+        m["core"] = index
+
+        # Slot zero carries an existing anchor (possibly with a new binding).
+        # A renewal uses a fresh slot even if its resource did not change.
+        # If the forced tuple has left the proposals, put it in the first
+        # fresh slot. Do not silently substitute another binding.
+        match = (candidates == index[:, :, None]).all(-1)
+        slot = torch.where(refresh, 1 + match.long().argmax(-1), 0)
+        core = torch.cat([old[:, :, None], candidates], 2)
+        select = F.one_hot(slot, core.size(2))
+        core = torch.where(select.bool()[..., None], index[:, :, None], core)
+        select = select.to(c)
+        typ = core[..., 0]
         typed = F.one_hot(typ, 6).to(c)
 
+        def repeat(y):
+            return y[:, :, None].expand(-1, -1, core.size(2), -1)
+
         def noise(i, n):
-            return (
-                b["eps27"][:, t, :, i : i + n]
-                if "eps27" in b
-                else c.new_zeros(*typ.shape, n)
-            )
+            if "rnd27" in b:
+                return b["eps27"][:, t, :, i : i + n]
+            return x.new_zeros((*valid.shape, n))
 
         if not t:
             pr = self.preference(hist(x, b))
             m["pref"] = torch.cat([pr[..., :2] + 0.15 * noise(0, 2), pr[..., 2:]], -1)
         pr = m["pref"]
-        seed = self.seed(torch.cat([c, typed], -1))
+        seed = self.seed(torch.cat([repeat(c), typed], -1))
         seed = torch.stack(
             [
-                2 + 31 * (pr[..., 1] + seed[..., 0] - 1).sigmoid(),
-                1.2 + 0.45 * (pr[..., 4] + seed[..., 1]).tanh(),
+                2 + 31 * (pr[..., 1:2] + seed[..., 0] - 1).sigmoid(),
+                1.2 + 0.45 * (pr[..., 4:5] + seed[..., 1]).tanh(),
                 0.35 * seed[..., 2].tanh(),
             ],
             -1,
         )
-        # Birth is identical in every condition. A new anchor uses current simulated
-        # geometry, not a reference value copied from a future state of the tape.
-        refresh = change & (bool(renew) or t == 0)
-        move = change & (bool(reset) or t == 0)
         if not t:
-            m["anchor"] = seed
-        anchor = torch.where(refresh[..., None], seed, m["anchor"])
+            m["anchor"] = seed[:, :, 0]
+        anchors = torch.cat([m["anchor"][:, :, None], seed[:, :, 1:]], 2)
         scale = x.new_tensor([2.0, 0.2, 0.3])
         xi = m["xi"]
-        target = anchor + torch.where(refresh[..., None], 0.0, scale * xi.tanh())
+        prior = m["anchor"] + scale * xi.tanh()
+        target = torch.cat([prior[:, :, None], seed[:, :, 1:]], 2)
         raw, vis, delta, best, ok = search(
             x,
             b,
             valid,
-            index.unsqueeze(2),
-            target.unsqueeze(2),
-            weights=(0.5 + self.importance[typ].sigmoid()).unsqueeze(2),
+            core,
+            target,
+            count=8,
+            weights=0.5 + self.importance[typ].sigmoid(),
         )
-        rel = raw.squeeze(2)
-        self.inadmissible.append(~ok.squeeze(2))
-        val = vis.squeeze(2)
+        self.inadmissible.append(~ok.gather(2, slot[..., None]).squeeze(2))
         scale_a = x.new_tensor([20.0, 2.0, 1.0])
-        f = self.encode(
-            torch.cat(
-                [c, typed, rel, val, rel[..., :4], rel[..., 7:9], anchor / scale_a], -1
-            ).clamp(-5, 5)
+        extra = torch.cat([raw[..., :4], raw[..., 7:9]], -1)
+        feat = self.encode(
+            torch.cat([repeat(c), typed, raw, vis, extra, anchors / scale_a], -1).clamp(
+                -5, 5
+            )
         )
+        anchor = dotw(select, anchors)
         anchor = anchor + refresh[..., None] * noise(2, 3).tanh() * x.new_tensor(
             [0.5, 0.05, 0.05]
         )
         anchor = torch.cat([anchor[..., :1].clamp(2, 33), anchor[..., 1:]], -1)
         m["anchor"] = anchor
-        if t == 0 or self.test != "keepXi":
-            xi = torch.where(move[..., None], 0.1 * noise(5, 3), xi)
-        last = (
-            m["last"]
-            if t and self.test == "keepGRU"
-            else torch.where(move[..., None], 0.0, m["last"])
-        )
+        keep = (~move)[..., None].to(c)
+        if not t or self.test != "keepXi":
+            xi = keep * xi + move[..., None] * 0.1 * noise(5, 3)
+        last = m["last"] if t and self.test == "keepGRU" else keep * m["last"]
+        f = dotw(select, feat)
         state = self.state(f.flatten(0, 1), last.flatten(0, 1)).reshape_as(c)
         m["last"] = state
         out = self.adapt(torch.cat([state, xi], -1))
-        exp = (delta.squeeze(2) * x.new_tensor([8.0, 8.0, 8.0, 8.0, 4.0, 1.0])).clamp(
-            -3, 3
-        )
+        difference = (delta * x.new_tensor([8.0, 8.0, 8.0, 8.0, 4.0, 1.0])).clamp(-3, 3)
+        exp = dotw(select, difference)
         if self.test == "noExec":
             exp = exp * 0
         shift = (out[..., 3:21].unflatten(-1, (3, 6)) * exp[..., None, :]).sum(-1)
@@ -122,6 +137,7 @@ class ReplayKernel(Kernel28):
         )
         m["xi"] = xi
         eta = anchor + scale * xi.tanh()
+        rel = dotw(select, raw)
         v = x[..., 3]
         brake = (2 + eta[..., 1] * v - rel[..., 0] * 30).relu() * (index[..., 2] > 0)
         boost = (2 - rel[..., 1] * 30).relu() * (index[..., 3] > 0) * (brake <= 0)
@@ -131,7 +147,7 @@ class ReplayKernel(Kernel28):
             (0.08 + 0.52 * pr[..., 2].sigmoid()) * (goal - v)
             - (0.02 + 0.38 * pr[..., 3].sigmoid()) * x[..., 4]
             + 0.25 * pr[..., 0].tanh()
-            + 0.2 * best.squeeze(2)
+            + 0.2 * (select * best).sum(-1)
         )
         steer = (-0.7 * rel[..., 5] - 0.08 * (rel[..., 4] * 4 - eta[..., 2])) * rel[
             ..., 9
@@ -140,7 +156,7 @@ class ReplayKernel(Kernel28):
             torch.stack([accel / 4, steer], -1).tanh()
             + 0.35 * self.residual(torch.cat([state, xi, anchor / scale_a], -1)).tanh()
         )
-        self.reset.append(move.float())
+        self.reset.append(move.float() if t else v * 0)
         active = valid.clone()
         active[:, 0] = False
         return base + active[..., None] * add

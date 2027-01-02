@@ -1,5 +1,7 @@
 """Paired evaluation. All future-conditioned strata are scoring masks only."""
 
+import os
+
 import numpy as np
 import pandas as pd
 import torch
@@ -199,6 +201,73 @@ def motion(b, q, paths, S, B, g, name, head, cv):
     return df
 
 
+TOL = 1e-3
+
+
+def audit_paths(paths, reference, mode, batch_id, sids, omit):
+    """Audit the entire draw bank, including the monitor and inactive slots."""
+    diff = (paths - reference).abs()
+    if diff.ndim != 4 or paths.shape != reference.shape or diff.size(-1) != 6:
+        raise ValueError("unexpected replay shape")
+    maxima = diff.amax(dim=(0, 1, 2)).cpu().numpy()
+    if not np.isfinite(maxima).all() or maxima.max() > TOL:
+        a = diff.cpu().numpy()
+        bad = ~np.isfinite(a) | (a > TOL)
+        first = int(np.flatnonzero(bad.any(axis=(0, 2, 3)))[0])
+        draw, tick, actor, dim = np.unravel_index(
+            np.where(np.isfinite(a), a, np.inf).argmax(), a.shape
+        )
+        sample, scene = divmod(int(draw), len(sids))
+        sid = key(sids[scene])
+        raise RuntimeError(
+            f"tape fidelity failed: mode={mode} batch={batch_id} "
+            f"first_bad_step={first + 1} max={a[draw, tick, actor, dim]} "
+            f"worst_step={tick + 1} key={sid} monitor={sid in omit} "
+            f"draw={sample} actor={actor} state={STATE[dim]} "
+            f"max_by_state={maxima.tolist()} tol={TOL}. Do not interpret this intervention."
+        )
+    return maxima
+
+
+STATE = ("x", "y", "yaw", "speed", "accel", "curvature")
+
+
+def legacy_diagnostic(net, d, noise, refs, batch_id, sids, omit):
+    """Compare old replay on exactly the same events, draws and controls.
+
+    Only log old errors. No original implementation output enters the scores.
+    Instantiate on CPU without consuming the experiment's random stream.
+    """
+    from .legacy_replay import ReplayKernel
+
+    head = net.head27
+    with torch.random.fork_rng(devices=[]):
+        legacy = ReplayKernel("hybrid")
+    legacy.load_state_dict(head.state_dict())
+    legacy.to(noise.device).eval()
+    legacy.tape = head.tape
+    try:
+        net.head27 = legacy
+        for mode, reference in refs.items():
+            legacy.test = mode
+            result = rollout(net, d, 10, 20, noise=noise)["x"]
+            error = float((result - reference).abs().amax().item())
+            if not np.isfinite(error):
+                raise RuntimeError(f"nonfinite legacy diagnostic {mode} {batch_id}")
+            row = head.legacy_checks[mode]
+            row["batches"] += 1
+            if error > row["maximum"]:
+                row.update(maximum=error, batch=batch_id)
+            if error > TOL:
+                row["failed_batches"] += 1
+                try:
+                    audit_paths(result, reference, mode, batch_id, sids, omit)
+                except RuntimeError as exc:
+                    print("DIAGNOSTIC ONLY, original V32:", exc, flush=True)
+    finally:
+        net.head27 = head
+
+
 @torch.no_grad()
 def evaluate(net, loader, arm, omit, smoke=False):
     net.eval()
@@ -208,8 +277,14 @@ def evaluate(net, loader, arm, omit, smoke=False):
     rng = torch.Generator(device=dev).manual_seed(17)
     other = torch.Generator(device=dev).manual_seed(2601)
     tabs = []
-    checks = []
-    for raw in loader:
+    checks = {k: [] for k in ("none", "both")}
+    compare_old = isinstance(net, Replay) and os.getenv("TF32_DIAG_OLD") == "1"
+    if compare_old:
+        h.legacy_checks = {
+            k: {"maximum": 0.0, "batch": None, "batches": 0, "failed_batches": 0}
+            for k in checks
+        }
+    for batch_id, raw in enumerate(loader):
         b, q = batch(net, raw)
         if arm == "clock":
             tabs.append(outcomes(b, q))
@@ -227,13 +302,25 @@ def evaluate(net, loader, arm, omit, smoke=False):
                 orig = net.record_choices(d, noise)
                 h.test = "noReset"
                 fixed = rollout(net, d, 10, 20, noise=noise)["x"]
-                for test in MODES:
+                if compare_old:
+                    legacy_diagnostic(
+                        net,
+                        d,
+                        noise,
+                        {"none": fixed, "both": orig},
+                        batch_id,
+                        b["sid"],
+                        omit,
+                    )
+                # Fail before scoring the other interventions on a bad batch.
+                for test in (*checks, *(m for m in MODES if m not in checks)):
                     h.test = test
                     paths = rollout(net, d, 10, 20, noise=noise)["x"]
                     if test in ("none", "both"):
                         tgt = orig if test == "both" else fixed
-                        err = (paths - tgt).abs().amax().item()
-                        checks.append(err)
+                        checks[test].append(
+                            audit_paths(paths, tgt, test, batch_id, b["sid"], omit)
+                        )
                     tabs.append(motion(b, q, paths, S, B, g, test, h, cv))
             else:
                 h.test = "normal"
@@ -254,4 +341,26 @@ def evaluate(net, loader, arm, omit, smoke=False):
     df = df[~df.key.isin(omit)]
     if df.duplicated(["model", "key", "group"]).any():
         raise ValueError("duplicate panel")
-    return df, max(checks, default=0.0)
+    err = 0.0
+    if isinstance(net, Replay):
+        if set(df.model) != set(MODES):
+            raise ValueError("incomplete replay modes")
+        panels = [
+            d.set_index(["group", "key"]).actors.sort_index()
+            for _, d in df.groupby("model")
+        ]
+        for panel in panels[1:]:
+            pd.testing.assert_series_equal(panels[0], panel)
+        h.fidelity_checks = {}
+        for mode, batches in checks.items():
+            peak = np.stack(batches).max(0)
+            h.fidelity_checks[mode] = {
+                "batches": len(batches),
+                "maximum": float(peak.max()),
+                "by_state": dict(zip(STATE, peak.tolist())),
+            }
+            err = max(err, float(peak.max()))
+        print("independent replay checks", h.fidelity_checks, flush=True)
+        if compare_old:
+            print("DIAGNOSTIC ONLY, original V32:", h.legacy_checks, flush=True)
+    return df, err
