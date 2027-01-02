@@ -58,7 +58,7 @@ def complete(p, a, s, smoke=False):
 
 def gpuids():
     ids = os.getenv("GPUS", "0,1").replace(",", " ").split()
-    if not ids or len(set(ids)) != len(ids) or int(os.getenv("JOBS", "4")) < 1:
+    if not ids or len(set(ids)) != len(ids) or not 1 <= int(os.getenv("JOBS", "4")) <= 8:
         raise ValueError("GPUS/JOBS")
     return ids
 
